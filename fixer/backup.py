@@ -114,16 +114,16 @@ def build_backup(paths: dict | None = None, *, username: str | None = None,
         if os.path.isfile(ad_path):
             config = _load_config(ad_path, AutoDeliveryConfig, missing_ok=True)
             used: set[str] = set()
-            for lot_name, lot in config.lots.items():
-                if not os.path.isfile(lot.stock_file):
+            for stock_name, stock in config.stocks.items():
+                if not os.path.isfile(stock.file):
                     continue
-                base = _safe_name(os.path.splitext(os.path.basename(lot.stock_file))[0])[:60]
+                base = _safe_name(os.path.splitext(os.path.basename(stock.file))[0])[:60]
                 arcname, n = f"stock/{base}.txt", 2
                 while arcname in used:
                     arcname, n = f"stock/{base}_{n}.txt", n + 1
                 used.add(arcname)
-                archive.write(lot.stock_file, arcname)
-                manifest["stocks"][lot_name] = arcname
+                archive.write(stock.file, arcname)
+                manifest["stocks"][stock_name] = arcname
         if os.path.isfile(paths["withdrawal"]):
             archive.write(paths["withdrawal"], WITHDRAWAL_ARCNAME)
             manifest["files"].append(WITHDRAWAL_ARCNAME)
@@ -203,9 +203,9 @@ def read_backup(data: bytes) -> ImportPlan:
                 plan.main = obj
             elif arcname == "configs/autodelivery.toml":
                 plan.autodelivery = obj
-        for lot_name, arcname in stocks.items():
+        for stock_name, arcname in stocks.items():
             if arcname in names:
-                plan.stocks[lot_name] = archive.read(arcname)
+                plan.stocks[stock_name] = archive.read(arcname)
         if WITHDRAWAL_ARCNAME in names:
             raw = archive.read(WITHDRAWAL_ARCNAME)
             try:
@@ -231,12 +231,12 @@ def _atomic_write(path: str, content: bytes) -> None:
         raise
 
 
-def stock_target(lot_name: str, original: str) -> str:
+def stock_target(stock_name: str, original: str) -> str:
     """Куда положить склад лота: исходный путь, если он внутри папки бота (относительный),
     иначе — `storage/stock/<лот>.txt` (абсолютный путь с другой машины здесь не годится)."""
     if original and not os.path.isabs(original) and ".." not in original.replace("\\", "/").split("/"):
         return original
-    return os.path.join(STOCK_DIR, f"{_safe_name(lot_name)[:60]}.txt")
+    return os.path.join(STOCK_DIR, f"{_safe_name(stock_name)[:60]}.txt")
 
 
 def safety_copy(username: str | None, *, now: datetime.datetime | None = None,
@@ -269,14 +269,16 @@ def apply_backup(plan: ImportPlan, current: MainSettings | None, paths: dict | N
     # Склады: пути в autodelivery.toml приводим к этой машине.
     ad_raw = plan.configs.get("configs/autodelivery.toml")
     if plan.autodelivery is not None:
-        stock_by_lot = {}
-        for lot_name, lot in plan.autodelivery.lots.items():
-            target = stock_target(lot_name, lot.stock_file)
-            stock_by_lot[lot_name] = target
-            lot.stock_file = target
+        # В архивах старого формата ключ склада — название лота: после переноса старого
+        # конфига (settings.AutoDeliveryConfig) склад называется так же.
+        stock_by_name = {}
+        for stock_name, stock in plan.autodelivery.stocks.items():
+            target = stock_target(stock_name, stock.file)
+            stock_by_name[stock_name] = target
+            stock.file = target
         ad_raw = None  # перепишем из модели (с новыми путями)
-        for lot_name, content in plan.stocks.items():
-            target = stock_by_lot.get(lot_name)
+        for stock_name, content in plan.stocks.items():
+            target = stock_by_name.get(stock_name)
             if target:
                 _atomic_write(target, content)
                 result["stocks"] += 1

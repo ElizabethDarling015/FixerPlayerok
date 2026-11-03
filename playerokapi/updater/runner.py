@@ -323,7 +323,7 @@ class Runner:
         deal = event.deal
         item_name = deal.item.name if deal and deal.item else None
         chat_id = event.chat.id if event.chat else (deal.chat.id if deal and deal.chat else None)
-        if not item_name or not chat_id:
+        if not item_name:
             return
 
         # Авто-выдача уместна только для продаж: direction=IN — это наша собственная покупка.
@@ -333,6 +333,19 @@ class Runner:
             return
 
         deal_id = deal.id if deal else None
+        try:
+            stock = self.autodelivery_manager.resolve_stock(deal)
+        except Exception:
+            if not self._ignore_exceptions:
+                raise
+            logger.warning("Не удалось определить склад для лота %r", item_name, exc_info=True)
+            stock = None
+        if stock is None:
+            return
+        if not chat_id:
+            logger.warning("Авто-выдача по сделке %s невозможна — не найден чат сделки", deal_id or "?")
+            self.autodelivery_manager.note_result(deal_id, "no_chat")
+            return
         ledger = self._delivery_ledger()
         if ledger is not None and deal_id:
             state = ledger.get_state(deal_id)
@@ -345,25 +358,31 @@ class Runner:
 
         item_value = None
         try:
-            item_value = self.autodelivery_manager.reserve(item_name)
-        except Exception:
+            item_value = self.autodelivery_manager.reserve(stock)
+        except Exception as exc:
+            self.autodelivery_manager.note_result(deal_id, "failed", str(exc).strip() or type(exc).__name__)
             if not self._ignore_exceptions:
                 raise
-            logger.warning("Не удалось забрать товар со склада лота %r", item_name, exc_info=True)
+            logger.warning("Не удалось забрать товар со склада %r", stock, exc_info=True)
+        else:
+            if item_value is None:
+                self.autodelivery_manager.note_result(deal_id, "empty")
 
         delivered = False
         if item_value is not None:
             if ledger is not None and deal_id:
-                ledger.mark_reserved(deal_id, item_name)
+                ledger.mark_reserved(deal_id, item_name, stock if stock != item_name else None)
             try:
                 delivery_text = self.autodelivery_manager.format_delivery_text(item_value)
                 self.account.send_message(chat_id, delivery_text)
                 delivered = True
+                self.autodelivery_manager.note_result(deal_id, "sent")
                 if ledger is not None and deal_id:
                     ledger.mark_sent(deal_id)
                 logger.info("Товар по лоту %r выдан покупателю в чат %s (сделка %s)",
                             item_name, chat_id, deal_id or "?")
-            except Exception:
+            except Exception as exc:
+                self.autodelivery_manager.note_result(deal_id, "failed", str(exc).strip() or type(exc).__name__)
                 # Значение товара в лог не пишем — это секрет (ключ/данные аккаунта).
                 logger.warning("Не удалось отправить выданный товар покупателю в чат %s (лот %r) — "
                                "товар возвращён на склад", chat_id, item_name, exc_info=True)
@@ -372,7 +391,7 @@ class Runner:
             finally:
                 if not delivered:
                     try:
-                        self.autodelivery_manager.restore(item_name, item_value)
+                        self.autodelivery_manager.restore(stock, item_value)
                         if ledger is not None and deal_id:
                             ledger.mark_restored(deal_id)
                     except Exception:

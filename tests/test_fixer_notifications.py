@@ -67,27 +67,30 @@ async def test_own_messages_not_notified():
     assert bot.sent == []
 
 
+def _bind_stock(fixer, results, size=4):
+    from fixer.settings import AutoDeliveryLot, AutoDeliveryStock
+    fixer.autodelivery_config.stocks["Склад"] = AutoDeliveryStock(file="x.txt")
+    fixer.autodelivery_config.lots["Лот"] = AutoDeliveryLot(stock="Склад", name="Лот")
+    fixer.autodelivery_manager = SimpleNamespace(
+        results=results, ledger=None, stock_paths={"Склад": "x.txt"}, get_stock_size=lambda name: size,
+    )
+
+
 async def test_item_paid_with_delivery_notification():
     notifier, fixer, bot = make_notifier(admin_ids={1})
-    # Журнал говорит «sent» — значит Runner уже выдал товар: ждём два уведомления.
-    fixer.autodelivery_manager = SimpleNamespace(
-        ledger=SimpleNamespace(get_state=lambda deal_id: "sent"),
-        get_stock_size=lambda name: 4,
-    )
+    # Runner выдал товар («sent») — ждём «Новую сделку», затем «Товар выдан».
+    _bind_stock(fixer, {"deal-1": ("sent", None)}, size=42)
     deal = make_deal()
     await notifier.on_event(ItemPaidEvent(None, make_chat(), None, deal))
 
     assert len(bot.sent) == 2
     assert "новая сделка" in bot.sent[0][1].lower()
-    assert "4" in bot.sent[1][1]
+    assert "42 шт." in bot.sent[1][1]
 
 
 async def test_item_paid_without_delivery():
     notifier, fixer, bot = make_notifier(admin_ids={1})
-    fixer.autodelivery_manager = SimpleNamespace(
-        ledger=SimpleNamespace(get_state=lambda deal_id: "seen_paid"),
-        get_stock_size=lambda name: 4,
-    )
+    _bind_stock(fixer, {})
     await notifier.on_event(ItemPaidEvent(None, make_chat(), None, make_deal()))
     assert len(bot.sent) == 1  # только «оплачен», без «выдан»
 

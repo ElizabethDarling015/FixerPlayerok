@@ -101,9 +101,9 @@ def test_absolute_stock_path_from_other_machine_moves_into_bot_folder(tmp_path, 
     data = backup.build_backup()
     vm = _vm(tmp_path, monkeypatch)
     backup.apply_backup(backup.read_backup(data), load_main_settings())
-    lot = load_autodelivery_config().lots["GoLand навсегда"]
-    assert not os.path.isabs(lot.stock_file) and lot.stock_file.startswith("storage")
-    assert (vm / lot.stock_file).read_text(encoding="utf-8") == "KEY-1\nKEY-2\n"
+    stock = load_autodelivery_config().stocks["GoLand навсегда"]
+    assert not os.path.isabs(stock.file) and stock.file.startswith("storage")
+    assert (vm / stock.file).read_text(encoding="utf-8") == "KEY-1\nKEY-2\n"
 
 
 def test_telegram_token_change_detected(tmp_path, monkeypatch, botdir):

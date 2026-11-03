@@ -96,10 +96,12 @@ class ItemsCache:
 
 def find_on_sale(account, name: str | None):
     """Лот с таким названием на витрине (свежий запрос, без кэша) или None."""
-    if not name:
+    from .autodelivery_binding import normalize_name
+
+    wanted = normalize_name(name)
+    if not wanted:
         return None
-    wanted = name.strip().lower()
     for item in fetch_items(account, ACTIVE_STATUSES):
-        if (getattr(item, "name", None) or "").strip().lower() == wanted:
+        if normalize_name(getattr(item, "name", None)) == wanted:
             return item
     return None

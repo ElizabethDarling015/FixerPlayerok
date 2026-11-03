@@ -1,290 +1,793 @@
-"""
-Раздел «Авто-выдача»: список лотов и остатков, добавление/удаление лотов,
-пополнение складов (текстом или .txt-файлом), флаги восстановления/деактивации.
+"""Раздел «📦 Автовыдача»: склады, их позиции и лоты, привязанные к складам.
 
-Лоты в callback-данных адресуются индексом в отсортированном списке (название лота
-может быть длиннее лимита callback_data в 64 байта).
+* **Склад** — файл с позициями товара. Обычный: каждая продажа забирает следующую позицию.
+  Бесконечный (♾): одна позиция выдаётся каждому покупателю и не убывает.
+* **Лот** привязывается к складу только из карточки «🛍 Товаров» (кнопка «📦 Автовыдача»):
+  бот запоминает ID лота, дату создания и картинку — по ним узнаёт продажу, даже если
+  название лота поменяли (см. autodelivery_binding.py). Несколько лотов (креативов) могут
+  брать товар из одного склада.
+
+Весь ввод (название склада, позиции, номер удаляемой позиции) идёт в одном сообщении бота:
+ваше сообщение удаляется, результат или ошибка «⚠️ …» — в том же сообщении.
+
+Склады в callback-данных адресуются индексом в отсортированном списке (название может быть
+длиннее лимита callback_data в 64 байта), лоты — ID лота на Playerok.
 """
 from __future__ import annotations
 
+import asyncio
 import html
-import os
-import re
+import time
+from contextlib import suppress
 
 from aiogram import F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from loguru import logger
 
-from playerokapi.autodelivery import parse_stock_text
-
-from ...settings import AutoDeliveryLot, save_autodelivery_config
-from .common import PAGE_SIZE, cancel_markup, nav_row, on_off, pager_row, paginate, safe_edit
+from ... import stocks
+from ...autodelivery_binding import binding_from_item, match_item
+from ...settings import AutoDeliveryStock
+from .common import nav_row, on_off, pager_row, paginate, remember_panel, safe_edit, show_in_panel, with_error
 
 router = Router(name="autodelivery")
 
-
-class AddLot(StatesGroup):
-    name = State()
-    stock_file = State()
-
-
-class AddStock(StatesGroup):
-    items = State()
-
-
-def _lot_names(fixer) -> list[str]:
-    return sorted(fixer.autodelivery_config.lots)
+#: Позиций склада на страницу просмотра.
+VIEW_PAGE = 10
+#: Длина позиции при показе (длинные обрезаются «…»).
+VALUE_LIMIT = 200
+NAME_LIMIT = 60
+BUTTON_LIMIT = 40
+#: Сколько ждать ввод; потом сообщения снова обычные.
+WAIT_SECONDS = 10 * 60
+SEPARATOR = "━━━━━━━━━━━━━━━━━━━"
+ACTIVE_STATUS_NAMES = ("APPROVED", "PENDING_MODERATION", "PENDING_APPROVAL")
 
 
-def _lot_by_index(fixer, index: int) -> tuple[str, AutoDeliveryLot] | None:
-    names = _lot_names(fixer)
-    if 0 <= index < len(names):
-        name = names[index]
-        return name, fixer.autodelivery_config.lots[name]
+class AdInput(StatesGroup):
+    name = State()      # название нового склада
+    items = State()     # позиции для пополнения (или позиция бесконечного склада)
+    delete = State()    # номер удаляемой позиции
+
+
+# ----------------------------------------------------------------------
+# Помощники
+# ----------------------------------------------------------------------
+
+def stock_names(fixer) -> list[str]:
+    return sorted(fixer.autodelivery_config.stocks, key=str.lower)
+
+
+def stock_by_index(fixer, index: int) -> str | None:
+    names = stock_names(fixer)
+    return names[index] if 0 <= index < len(names) else None
+
+
+def stock_index(fixer, name: str) -> int:
+    names = stock_names(fixer)
+    return names.index(name) if name in names else 0
+
+
+def _short(value: str, limit: int) -> str:
+    value = value.strip()
+    return value if len(value) <= limit else value[:limit - 1] + "…"
+
+
+def binding_for(fixer, item) -> tuple[str, object] | None:
+    """Привязка лота витрины: по ID, иначе по дате создания или (у старых записей) названию."""
+    config = fixer.autodelivery_config
+    found = config.lot_by_item_id(getattr(item, "id", None))
+    if found is not None:
+        return found
+    match = match_item(config, item)
+    if match is not None and match.exact:
+        return match.key, match.lot
     return None
 
 
-def _save_and_apply(fixer) -> None:
-    save_autodelivery_config(fixer.autodelivery_config)
-    fixer.apply_autodelivery_config()
+def _status(item) -> str | None:
+    status = getattr(item, "status", None)
+    return getattr(status, "name", None) or (str(status) if status else None)
 
 
-def _sanitize_filename(name: str) -> str:
-    cleaned = re.sub(r"[^\w-]+", "_", name, flags=re.UNICODE).strip("_")
-    return cleaned or "lot"
+def _active_ids() -> set[str] | None:
+    """ID активных лотов из кэша «🛍 Товаров» (None — список ещё не загружался)."""
+    from .items import cache
+    items = cache.peek()
+    return {getattr(it, "id", None) for it in items} if items else None
 
 
-def build_lots_list(fixer, page: int = 0) -> tuple[str, object]:
-    l10n = fixer.l10n
-    manager = fixer.autodelivery_manager
-    names = _lot_names(fixer)
-    page_names, page, total_pages, start = paginate(names, page)
-
-    if page_names:
-        lines = [l10n("ad_lot_line", name=html.escape(name),
-                      stock=manager.get_stock_size(name) if manager else "?")
-                 for name in page_names]
-        text = l10n("ad_title") + "\n" + "\n".join(lines)
-    else:
-        text = l10n("ad_title") + "\n" + l10n("ad_no_lots")
-
-    builder = InlineKeyboardBuilder()
-    for offset, name in enumerate(page_names):
-        builder.button(text=name[:40], callback_data=f"ad:lot:{start + offset}")
-    builder.adjust(1)
-    if pager := pager_row("ad:p", page, total_pages):
-        builder.row(*pager)
-    builder.row(InlineKeyboardButton(text=l10n("ad_btn_add_lot"), callback_data="ad:addlot"))
-    builder.row(*nav_row(l10n, "sys"))
-    return text, builder.as_markup()
+async def _answer(query: CallbackQuery, text: str | None = None, alert: bool = False) -> None:
+    with suppress(Exception):
+        await query.answer(text, show_alert=alert)
 
 
-def build_lot_view(fixer, index: int) -> tuple[str, object] | None:
-    found = _lot_by_index(fixer, index)
-    if found is None:
-        return None
-    name, lot = found
-    l10n = fixer.l10n
-    manager = fixer.autodelivery_manager
-    text = l10n(
-        "ad_lot_title",
-        name=html.escape(name),
-        stock_file=html.escape(lot.stock_file),
-        stock=manager.get_stock_size(name) if manager else "?",
-        deactivate=on_off(l10n, lot.deactivate_when_empty),
-    )
-    builder = InlineKeyboardBuilder()
-    builder.button(text=l10n("ad_btn_view_stock"), callback_data=f"ad:view:{index}")
-    builder.button(text=l10n("ad_btn_add_stock"), callback_data=f"ad:stock:{index}")
-    builder.button(text=l10n("ad_btn_toggle_deactivate", state=on_off(l10n, lot.deactivate_when_empty)),
-                   callback_data=f"ad:deact:{index}")
-    builder.button(text=l10n("ad_btn_delete_lot"), callback_data=f"ad:del:{index}")
-    builder.adjust(1)
-    # «Назад» ведёт на страницу списка, где находится этот лот.
-    builder.row(*nav_row(l10n, f"ad:p:{index // PAGE_SIZE}"))
-    return text, builder.as_markup()
-
-
-def build_stock_view(fixer, index: int, limit: int = PAGE_SIZE) -> tuple[str, object] | None:
-    """Первые `limit` позиций склада лота (многострочные позиции показываются целиком)."""
-    found = _lot_by_index(fixer, index)
-    if found is None:
-        return None
-    name, lot = found
-    l10n = fixer.l10n
-
-    items: list[str] = []
+def _int_part(data: str, position: int) -> int:
     try:
-        with open(lot.stock_file, "r", encoding="utf-8") as f:
-            items = parse_stock_text(f.read())
-    except OSError:
-        pass
-
-    if items:
-        shown = items[:limit]
-        lines = [f"{pos}. <code>{html.escape(item)}</code>" for pos, item in enumerate(shown, 1)]
-        body = "\n".join(lines)
-        if len(items) > limit:
-            body += "\n" + l10n("ad_stock_more", count=len(items) - limit)
-    else:
-        body = l10n("ad_stock_view_empty")
-
-    text = l10n("ad_stock_view_title", name=html.escape(name), total=len(items)) + "\n" + body
-    builder = InlineKeyboardBuilder()
-    builder.row(*nav_row(l10n, f"ad:lot:{index}"))
-    return text, builder.as_markup()
+        return int(data.split(":")[position])
+    except (IndexError, ValueError):
+        return -1
 
 
 # ----------------------------------------------------------------------
-# Просмотр
+# Экраны складов
+# ----------------------------------------------------------------------
+
+def build_stocks_list(fixer) -> tuple[str, object]:
+    l10n = fixer.l10n
+    config = fixer.autodelivery_config
+    lines = [l10n("ad_title")]
+    if not fixer.settings.modules.autodelivery:
+        lines.append(l10n("ad_module_off"))
+    lines.append(SEPARATOR)
+    names = stock_names(fixer)
+    if names:
+        for name in names:
+            lines.append(l10n("ad_stock_line", name=html.escape(name), left=stocks.left_text(fixer, name),
+                              lots=len(config.lots_of(name))))
+        lines.append("")
+        lines.append(l10n("ad_hint"))
+    else:
+        lines.append(l10n("ad_no_stocks"))
+
+    builder = InlineKeyboardBuilder()
+    for index, name in enumerate(names):
+        builder.row(InlineKeyboardButton(text=_short(name, BUTTON_LIMIT), callback_data=f"ad:s:{index}"))
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_new_stock"), callback_data="ad:new"))
+    builder.row(*nav_row(l10n, "sys"))
+    return "\n".join(lines), builder.as_markup()
+
+
+def build_stock_view(fixer, name: str, notice: str | None = None) -> tuple[str, object]:
+    l10n = fixer.l10n
+    config = fixer.autodelivery_config
+    conf = config.stocks[name]
+    index = stock_index(fixer, name)
+    text = l10n("ad_stock_title", name=html.escape(name),
+                kind=l10n("ad_kind_infinite") if conf.infinite else l10n("ad_kind_normal"),
+                left=stocks.left_text(fixer, name), deactivate=on_off(l10n, conf.deactivate_when_empty))
+    count = stocks.size(fixer, name)
+    if conf.infinite and count > 1:
+        text += "\n" + l10n("ad_infinite_many", count=count)
+
+    lots = config.lots_of(name)
+    active = _active_ids()
+    text += "\n" + SEPARATOR + "\n"
+    if lots:
+        lines = [l10n("ad_stock_lots", count=len(lots))]
+        for key, lot in lots:
+            item_id = lot.item_id or ""
+            mark = "⏸ " if active is not None and item_id and item_id not in active else ""
+            lines.append(l10n("ad_lot_line", mark=mark, name=html.escape(lot.name or key)))
+        text += "\n".join(lines)
+    else:
+        text += l10n("ad_stock_no_lots")
+    if notice:
+        text = notice + "\n\n" + text
+
+    builder = InlineKeyboardBuilder()
+    fill_key = "ad_btn_set_item" if conf.infinite else "ad_btn_refill"
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_view"), callback_data=f"ad:v:{index}:0"),
+                InlineKeyboardButton(text=l10n(fill_key), callback_data=f"ad:add:{index}"))
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_infinite", state=on_off(l10n, conf.infinite)),
+                                     callback_data=f"ad:inf:{index}"))
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_deactivate", state=on_off(l10n, conf.deactivate_when_empty)),
+                                     callback_data=f"ad:dea:{index}"))
+    for lot_index, (key, lot) in enumerate(lots[:20]):
+        label = "🎁 " + _short(lot.name or key, BUTTON_LIMIT)
+        callback = f"adl:{lot.item_id}:{index}" if lot.item_id else f"adu:{index}:{lot_index}"
+        builder.row(InlineKeyboardButton(text=label, callback_data=callback))
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_delete_stock"), callback_data=f"ad:del:{index}"))
+    builder.row(*nav_row(l10n, "ad"))
+    return text, builder.as_markup()
+
+
+def build_items_view(fixer, name: str, page: int, *, deleting: bool = False,
+                     notice: str | None = None) -> tuple[str, object, list[str], int]:
+    """Позиции склада по страницам. Возвращает (текст, кнопки, все позиции, страница)."""
+    l10n = fixer.l10n
+    index = stock_index(fixer, name)
+    items = stocks.read_items(fixer, name)
+    page_items, page, total_pages, start = paginate(items, page, VIEW_PAGE)
+    lines = [l10n("ad_view_title", name=html.escape(name), total=len(items))]
+    if page_items:
+        for number, value in enumerate(page_items, start + 1):
+            lines.append(f"{number}. <code>{html.escape(_short(value, VALUE_LIMIT))}</code>")
+    else:
+        lines.append(l10n("ad_view_empty"))
+    text = "\n".join(lines)
+    if deleting:
+        text = l10n("ad_delete_prompt") + "\n\n" + text
+    if notice:
+        text = notice + "\n\n" + text
+
+    builder = InlineKeyboardBuilder()
+    prefix = f"ad:rm:{index}" if deleting else f"ad:v:{index}"
+    if pager := pager_row(prefix, page, total_pages):
+        builder.row(*pager)
+    if deleting:
+        builder.row(InlineKeyboardButton(text=l10n("ad_btn_done"), callback_data=f"ad:v:{index}:{page}"))
+    else:
+        if items:
+            builder.row(InlineKeyboardButton(text=l10n("ad_btn_delete_items"), callback_data=f"ad:rm:{index}:{page}"))
+        builder.row(*nav_row(l10n, f"ad:s:{index}"))
+    return text, builder.as_markup(), items, page
+
+
+def _back_markup(l10n, callback: str, extra: list[InlineKeyboardButton] | None = None):
+    rows = [extra] if extra else []
+    rows.append([InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=callback)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ----------------------------------------------------------------------
+# Экран лота
+# ----------------------------------------------------------------------
+
+def build_lot_view(fixer, item, origin: int | None = None, notice: str | None = None) -> tuple[str, object]:
+    from .items import _status_label, comment_field
+
+    l10n = fixer.l10n
+    found = binding_for(fixer, item)
+    text = l10n("ad_lot_title", name=html.escape(getattr(item, "name", None) or "?"))
+    if found is not None:
+        stock = found[1].stock
+        text += "\n" + l10n("ad_lot_on", stock=html.escape(stock), left=stocks.left_text(fixer, stock))
+    else:
+        text += "\n" + l10n("ad_lot_off")
+    warnings = []
+    if not fixer.settings.modules.autodelivery:
+        warnings.append(l10n("ad_warn_module"))
+    status = _status(item)
+    if status and status not in ACTIVE_STATUS_NAMES:
+        warnings.append(l10n("ad_warn_status", status=_status_label(l10n, status)))
+    if comment_field(item)[1].strip():
+        warnings.append(l10n("ad_warn_comment"))
+    if warnings:
+        text += "\n" + SEPARATOR + "\n" + "\n".join(warnings)
+    if notice:
+        text = notice + "\n\n" + text
+
+    suffix = f":{origin}" if origin is not None and origin >= 0 else ""
+    builder = InlineKeyboardBuilder()
+    if found is not None:
+        stock = found[1].stock
+        builder.row(InlineKeyboardButton(text=l10n("ad_btn_open_stock", stock=_short(stock, BUTTON_LIMIT)),
+                                         callback_data=f"ad:s:{stock_index(fixer, stock)}"))
+        builder.row(InlineKeyboardButton(text=l10n("ad_btn_change_stock"), callback_data=f"adlon:{item.id}{suffix}"),
+                    InlineKeyboardButton(text=l10n("ad_btn_disable"), callback_data=f"adloff:{item.id}{suffix}"))
+    else:
+        builder.row(InlineKeyboardButton(text=l10n("ad_btn_enable"), callback_data=f"adlon:{item.id}{suffix}"))
+    back = f"ad:s:{origin}" if suffix else f"it:v:{item.id}"
+    builder.row(*nav_row(l10n, back))
+    return text, builder.as_markup()
+
+
+def build_choose_stock(fixer, item, origin: int | None = None, error: str | None = None) -> tuple[str, object]:
+    l10n = fixer.l10n
+    text = l10n("ad_lot_title", name=html.escape(getattr(item, "name", None) or "?")) + "\n\n" + l10n("ad_choose_stock")
+    if error:
+        text = with_error(error, text)
+    suffix = f":{origin}" if origin is not None and origin >= 0 else ""
+    builder = InlineKeyboardBuilder()
+    for index, name in enumerate(stock_names(fixer)):
+        builder.row(InlineKeyboardButton(text=f"{_short(name, BUTTON_LIMIT)} · {stocks.left_text(fixer, name)}",
+                                         callback_data=f"adlpk:{item.id}:{index}{suffix}"))
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_new_stock"), callback_data=f"adlnew:{item.id}{suffix}"))
+    builder.row(InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"adl:{item.id}{suffix}"))
+    return text, builder.as_markup()
+
+
+async def _load_item(query: CallbackQuery, fixer, item_id: str):
+    """Лот с Playerok (или None — тогда уже показан алерт)."""
+    if fixer.account is None:
+        await _answer(query, fixer.l10n("ad_offline"), alert=True)
+        return None
+    try:
+        item = await asyncio.to_thread(fixer.account.get_item, id=item_id)
+    except Exception as exc:
+        logger.warning("[автовыдача] Лот {} не загрузился: {}", item_id, exc)
+        await _answer(query, fixer.l10n("it_failed", error=str(exc)[:150]), alert=True)
+        return None
+    if item is None:
+        await _answer(query, fixer.l10n("ad_lot_not_found"), alert=True)
+    return item
+
+
+def _origin(data: str, position: int) -> int | None:
+    parts = data.split(":")
+    if len(parts) > position:
+        with suppress(ValueError):
+            return int(parts[position])
+    return None
+
+
+def bind_item(fixer, item, stock: str) -> None:
+    """Привязывает лот к складу (старая привязка этого лота заменяется)."""
+    config = fixer.autodelivery_config
+    found = binding_for(fixer, item)
+    if found is not None:
+        del config.lots[found[0]]
+    config.lots[item.id] = binding_from_item(item, stock)
+    stocks.save(fixer)
+
+
+def unbind_item(fixer, item) -> None:
+    found = binding_for(fixer, item)
+    if found is not None:
+        del fixer.autodelivery_config.lots[found[0]]
+        stocks.save(fixer)
+
+
+def create_stock(fixer, name: str) -> str | None:
+    """Создаёт склад. Возвращает ошибку строкой или None."""
+    l10n = fixer.l10n
+    name = " ".join((name or "").split())
+    if not name or name.startswith("/") or len(name) > NAME_LIMIT:
+        return l10n("ad_bad_stock_name")
+    if any(existing.lower() == name.lower() for existing in fixer.autodelivery_config.stocks):
+        return l10n("ad_stock_exists", name=html.escape(name))
+    fixer.autodelivery_config.stocks[name] = AutoDeliveryStock(file=stocks.new_stock_file(name))
+    stocks.save(fixer)
+    logger.info("[автовыдача] Создан склад «{}»", name)
+    return None
+
+
+# ----------------------------------------------------------------------
+# Список и склад
 # ----------------------------------------------------------------------
 
 @router.callback_query(F.data == "ad")
-async def cb_list(query: CallbackQuery, fixer) -> None:
-    text, markup = build_lots_list(fixer)
-    await safe_edit(query.message, text, markup)
-    await query.answer()
-
-
-@router.callback_query(F.data.startswith("ad:p:"))
-async def cb_list_page(query: CallbackQuery, fixer) -> None:
-    text, markup = build_lots_list(fixer, page=int(query.data.rsplit(":", 1)[1]))
-    await safe_edit(query.message, text, markup)
-    await query.answer()
-
-
-@router.callback_query(F.data.startswith("ad:lot:"))
-async def cb_lot(query: CallbackQuery, fixer) -> None:
-    view = build_lot_view(fixer, int(query.data.rsplit(":", 1)[1]))
-    if view is None:
-        await query.answer(fixer.l10n("ad_lot_missing"), show_alert=True)
-        return
-    await safe_edit(query.message, *view)
-    await query.answer()
-
-
-@router.callback_query(F.data.startswith("ad:view:"))
-async def cb_view_stock(query: CallbackQuery, fixer) -> None:
-    view = build_stock_view(fixer, int(query.data.rsplit(":", 1)[1]))
-    if view is None:
-        await query.answer(fixer.l10n("ad_lot_missing"), show_alert=True)
-        return
-    await safe_edit(query.message, *view)
-    await query.answer()
-
-
-# ----------------------------------------------------------------------
-# Флаги и удаление
-# ----------------------------------------------------------------------
-
-@router.callback_query(F.data.startswith("ad:deact:"))
-async def cb_toggle_deactivate(query: CallbackQuery, fixer) -> None:
-    index = int(query.data.rsplit(":", 1)[1])
-    found = _lot_by_index(fixer, index)
-    if found is None:
-        await query.answer(fixer.l10n("ad_lot_missing"), show_alert=True)
-        return
-    _, lot = found
-    lot.deactivate_when_empty = not lot.deactivate_when_empty
-    _save_and_apply(fixer)
-    await safe_edit(query.message, *build_lot_view(fixer, index))
-    await query.answer()
-
-
-@router.callback_query(F.data.startswith("ad:del:"))
-async def cb_delete_lot(query: CallbackQuery, fixer) -> None:
-    found = _lot_by_index(fixer, int(query.data.rsplit(":", 1)[1]))
-    if found is None:
-        await query.answer(fixer.l10n("ad_lot_missing"), show_alert=True)
-        return
-    name, _ = found
-    del fixer.autodelivery_config.lots[name]
-    _save_and_apply(fixer)
-    await query.answer(fixer.l10n("ad_lot_deleted", name=name))
-    text, markup = build_lots_list(fixer)
-    await safe_edit(query.message, text, markup)
-
-
-# ----------------------------------------------------------------------
-# Добавление лота (FSM)
-# ----------------------------------------------------------------------
-
-@router.callback_query(F.data == "ad:addlot")
-async def cb_add_lot(query: CallbackQuery, state: FSMContext, fixer) -> None:
-    await state.set_state(AddLot.name)
-    await safe_edit(query.message, fixer.l10n("ad_enter_lot_name"), cancel_markup(fixer.l10n))
-    await query.answer()
-
-
-@router.message(AddLot.name, F.text)
-async def msg_lot_name(message: Message, state: FSMContext, fixer) -> None:
-    await state.update_data(lot_name=message.text.strip())
-    await state.set_state(AddLot.stock_file)
-    await message.answer(fixer.l10n("ad_enter_stock_file"), reply_markup=cancel_markup(fixer.l10n))
-
-
-@router.message(AddLot.stock_file, F.text)
-async def msg_lot_stock_file(message: Message, state: FSMContext, fixer) -> None:
-    data = await state.get_data()
+async def cb_list(query: CallbackQuery, fixer, state: FSMContext) -> None:
     await state.clear()
-    lot_name = data["lot_name"]
-
-    stock_file = message.text.strip()
-    if stock_file == "-":
-        stock_file = os.path.join("storage", "stock", f"{_sanitize_filename(lot_name)}.txt")
-
-    os.makedirs(os.path.dirname(os.path.abspath(stock_file)), exist_ok=True)
-    if not os.path.isfile(stock_file):
-        open(stock_file, "w", encoding="utf-8").close()
-
-    fixer.autodelivery_config.lots[lot_name] = AutoDeliveryLot(stock_file=stock_file)
-    _save_and_apply(fixer)
-
-    await message.answer(fixer.l10n("ad_lot_added", name=html.escape(lot_name),
-                                       stock_file=html.escape(stock_file)))
-    text, markup = build_lots_list(fixer)
-    await message.answer(text, reply_markup=markup)
+    await _answer(query)
+    # Сверка привязок с витриной (новые названия, старые привязки по названию).
+    if fixer.account is not None and getattr(fixer, "playerok_connected", False):
+        from .items import cache
+        with suppress(Exception):
+            items = await asyncio.to_thread(cache.get, fixer.account)
+            stocks.refresh(fixer, items)
+    await safe_edit(query.message, *build_stocks_list(fixer))
 
 
-# ----------------------------------------------------------------------
-# Пополнение склада (FSM: текст или .txt-файл)
-# ----------------------------------------------------------------------
-
-@router.callback_query(F.data.startswith("ad:stock:"))
-async def cb_add_stock(query: CallbackQuery, state: FSMContext, fixer) -> None:
-    index = int(query.data.rsplit(":", 1)[1])
-    found = _lot_by_index(fixer, index)
-    if found is None:
-        await query.answer(fixer.l10n("ad_lot_missing"), show_alert=True)
-        return
-    await state.set_state(AddStock.items)
-    await state.update_data(lot_name=found[0])
-    await safe_edit(query.message, fixer.l10n("ad_send_stock_items"), cancel_markup(fixer.l10n))
-    await query.answer()
+async def _stock_or_alert(query: CallbackQuery, fixer, position: int = 2) -> str | None:
+    name = stock_by_index(fixer, _int_part(query.data, position))
+    if name is None:
+        await _answer(query, fixer.l10n("ad_stock_missing"), alert=True)
+        await safe_edit(query.message, *build_stocks_list(fixer))
+    return name
 
 
-async def _finish_add_stock(message: Message, state: FSMContext, fixer, text: str) -> None:
-    data = await state.get_data()
+@router.callback_query(F.data.regexp(r"^ad:s:\d+$"))
+async def cb_stock(query: CallbackQuery, fixer, state: FSMContext) -> None:
     await state.clear()
-    lot_name = data.get("lot_name", "")
-    manager = fixer.autodelivery_manager
-    if lot_name not in fixer.autodelivery_config.lots or manager is None:
-        await message.answer(fixer.l10n("ad_lot_missing"))
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
         return
-    count = manager.add_stock(lot_name, text)
-    await message.answer(fixer.l10n("ad_stock_added", count=count,
-                                       stock=manager.get_stock_size(lot_name)))
+    await _answer(query)
+    await safe_edit(query.message, *build_stock_view(fixer, name))
 
 
-@router.message(AddStock.items, F.document)
-async def msg_stock_document(message: Message, state: FSMContext, fixer) -> None:
+@router.callback_query(F.data.regexp(r"^ad:(inf|dea):\d+$"))
+async def cb_toggle(query: CallbackQuery, fixer) -> None:
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    conf = fixer.autodelivery_config.stocks[name]
+    if query.data.startswith("ad:inf:"):
+        conf.infinite = not conf.infinite
+    else:
+        conf.deactivate_when_empty = not conf.deactivate_when_empty
+    stocks.save(fixer)
+    await _answer(query)
+    await safe_edit(query.message, *build_stock_view(fixer, name))
+
+
+@router.callback_query(F.data.regexp(r"^ad:del:\d+$"))
+async def cb_delete_stock(query: CallbackQuery, fixer) -> None:
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    l10n = fixer.l10n
+    index = stock_index(fixer, name)
+    conf = fixer.autodelivery_config.stocks[name]
+    text = l10n("ad_delete_confirm", name=html.escape(name), lots=len(fixer.autodelivery_config.lots_of(name)),
+                file=html.escape(conf.file))
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("ad_btn_delete_yes"), callback_data=f"ad:delok:{index}"),
+        InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"ad:s:{index}"),
+    ]])
+    await _answer(query)
+    await safe_edit(query.message, text, markup)
+
+
+@router.callback_query(F.data.regexp(r"^ad:delok:\d+$"))
+async def cb_delete_stock_ok(query: CallbackQuery, fixer) -> None:
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    config = fixer.autodelivery_config
+    for key, _ in config.lots_of(name):
+        del config.lots[key]
+    del config.stocks[name]
+    stocks.save(fixer)
+    logger.info("[автовыдача] Склад «{}» удалён (файл оставлен)", name)
+    await _answer(query, fixer.l10n("ad_stock_deleted", name=name))
+    await safe_edit(query.message, *build_stocks_list(fixer))
+
+
+# ----------------------------------------------------------------------
+# Новый склад
+# ----------------------------------------------------------------------
+
+def _name_prompt(fixer, item_id: str | None, origin: int | None):
+    l10n = fixer.l10n
+    if item_id:
+        suffix = f":{origin}" if origin is not None and origin >= 0 else ""
+        extra = [InlineKeyboardButton(text=l10n("ad_btn_name_as_lot"), callback_data=f"adlnm:{item_id}{suffix}")]
+        return l10n("ad_enter_stock_name"), _back_markup(l10n, f"adlon:{item_id}{suffix}", extra)
+    return l10n("ad_enter_stock_name"), _back_markup(l10n, "ad")
+
+
+@router.callback_query(F.data == "ad:new")
+async def cb_new_stock(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    await state.set_state(AdInput.name)
+    await state.update_data(item_id=None, origin=None, since=time.time())
+    await remember_panel(state, query.message)
+    await _answer(query)
+    await safe_edit(query.message, *_name_prompt(fixer, None, None))
+
+
+@router.callback_query(F.data.startswith("adlnew:"))
+async def cb_new_stock_for_lot(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    item_id = query.data.split(":")[1]
+    origin = _origin(query.data, 2)
+    await state.set_state(AdInput.name)
+    await state.update_data(item_id=item_id, origin=origin, since=time.time())
+    await remember_panel(state, query.message)
+    await _answer(query)
+    await safe_edit(query.message, *_name_prompt(fixer, item_id, origin))
+
+
+async def _finish_new_stock(fixer, state: FSMContext, name: str, item=None) -> tuple[str, object] | str:
+    """Создаёт склад; для лота — сразу привязывает. Возвращает экран или текст ошибки."""
+    error = create_stock(fixer, name)
+    if error:
+        return error
+    name = " ".join(name.split())
+    data = await state.get_data()
+    notice = fixer.l10n("ad_stock_created", name=html.escape(name))
+    if item is not None:
+        bind_item(fixer, item, name)
+        notice += "\n" + fixer.l10n("ad_lot_enabled", stock=html.escape(name))
+        return build_lot_view(fixer, item, data.get("origin"), notice=notice)
+    return build_stock_view(fixer, name, notice=notice)
+
+
+@router.callback_query(F.data.startswith("adlnm:"))
+async def cb_name_as_lot(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    item_id = query.data.split(":")[1]
+    item = await _load_item(query, fixer, item_id)
+    if item is None:
+        return
+    await _answer(query)
+    name = _short(item.name or "", NAME_LIMIT).rstrip("…").strip() or "Склад"
+    candidate, number = name, 2
+    while any(existing.lower() == candidate.lower() for existing in fixer.autodelivery_config.stocks):
+        suffix = f" ({number})"
+        candidate, number = name[:NAME_LIMIT - len(suffix)] + suffix, number + 1
+    origin = _origin(query.data, 2)
+    await state.update_data(origin=origin)
+    result = await _finish_new_stock(fixer, state, candidate, item)
+    if isinstance(result, str):
+        text, markup = _name_prompt(fixer, item_id, origin)
+        await safe_edit(query.message, with_error(result, text), markup)
+        return
+    await state.clear()
+    await safe_edit(query.message, *result)
+
+
+async def _input_allowed(message: Message, state: FSMContext) -> dict:
+    data = await state.get_data()
+    # Reply на уведомление или давно забытое ожидание — не наш ввод: отпускаем дальше.
+    if message.reply_to_message is not None or time.time() - data.get("since", 0) > WAIT_SECONDS:
+        await state.clear()
+        raise SkipHandler()
+    return data
+
+
+@router.message(StateFilter(AdInput.name), F.text)
+async def on_stock_name(message: Message, state: FSMContext, fixer) -> None:
+    data = await _input_allowed(message, state)
+    item = None
+    item_id, origin = data.get("item_id"), data.get("origin")
+    if item_id and fixer.account is not None:
+        with suppress(Exception):
+            item = await asyncio.to_thread(fixer.account.get_item, id=item_id)
+    result = await _finish_new_stock(fixer, state, message.text or "", item)
+    if isinstance(result, str):
+        text, markup = _name_prompt(fixer, item_id, origin)
+        await show_in_panel(message, state, with_error(result, text), markup)
+        return
+    await show_in_panel(message, state, *result)
+    await state.clear()
+
+
+# ----------------------------------------------------------------------
+# Пополнение
+# ----------------------------------------------------------------------
+
+@router.callback_query(F.data.regexp(r"^ad:add:\d+$"))
+async def cb_add(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    await state.set_state(AdInput.items)
+    await state.update_data(stock=name, since=time.time())
+    await remember_panel(state, query.message)
+    await _answer(query)
+    await safe_edit(query.message, *_items_prompt(fixer, name))
+
+
+def _items_prompt(fixer, name: str):
+    l10n = fixer.l10n
+    key = "ad_send_infinite" if stocks.is_infinite(fixer, name) else "ad_send_items"
+    return l10n(key, name=html.escape(name)), _back_markup(l10n, f"ad:s:{stock_index(fixer, name)}")
+
+
+async def _finish_items(message: Message, state: FSMContext, fixer, text: str) -> None:
+    data = await state.get_data()
+    name = data.get("stock")
+    l10n = fixer.l10n
+    if name not in fixer.autodelivery_config.stocks:
+        await show_in_panel(message, state, *build_stocks_list(fixer))
+        await state.clear()
+        return
+    if stocks.is_infinite(fixer, name):
+        if not text.strip():
+            prompt, markup = _items_prompt(fixer, name)
+            await show_in_panel(message, state, with_error(l10n("ad_no_items"), prompt), markup)
+            return
+        stocks.set_single_item(fixer, name, text)
+        notice = l10n("ad_item_set")
+    else:
+        count = stocks.add_items(fixer, name, text)
+        if not count:
+            prompt, markup = _items_prompt(fixer, name)
+            await show_in_panel(message, state, with_error(l10n("ad_no_items"), prompt), markup)
+            return
+        notice = l10n("ad_items_added", count=count, left=stocks.left_text(fixer, name))
+    await show_in_panel(message, state, *build_stock_view(fixer, name, notice=notice))
+    await state.clear()
+
+
+@router.message(StateFilter(AdInput.items), F.document)
+async def on_items_document(message: Message, state: FSMContext, fixer) -> None:
+    data = await _input_allowed(message, state)
+    filename = (message.document.file_name or "").lower()
+    mime = (message.document.mime_type or "").lower()
+    if not (filename.endswith(".txt") or mime.startswith("text/")):
+        prompt, markup = _items_prompt(fixer, data.get("stock", ""))
+        await show_in_panel(message, state, with_error(fixer.l10n("ad_bad_file"), prompt), markup)
+        return
     file = await message.bot.download(message.document)
-    content = file.read().decode("utf-8", errors="replace")
-    await _finish_add_stock(message, state, fixer, content)
+    await _finish_items(message, state, fixer, file.read().decode("utf-8", errors="replace"))
 
 
-@router.message(AddStock.items, F.text)
-async def msg_stock_text(message: Message, state: FSMContext, fixer) -> None:
-    await _finish_add_stock(message, state, fixer, message.text)
+@router.message(StateFilter(AdInput.items), F.text)
+async def on_items_text(message: Message, state: FSMContext, fixer) -> None:
+    await _input_allowed(message, state)
+    await _finish_items(message, state, fixer, message.text or "")
+
+
+# ----------------------------------------------------------------------
+# Просмотр и удаление позиций
+# ----------------------------------------------------------------------
+
+@router.callback_query(F.data.regexp(r"^ad:v:\d+:\d+$"))
+async def cb_view(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    await state.clear()
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    await _answer(query)
+    text, markup, _, _ = build_items_view(fixer, name, _int_part(query.data, 3))
+    await safe_edit(query.message, text, markup)
+
+
+@router.callback_query(F.data.regexp(r"^ad:rm:\d+:\d+$"))
+async def cb_delete_mode(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    text, markup, items, page = build_items_view(fixer, name, _int_part(query.data, 3), deleting=True)
+    await state.set_state(AdInput.delete)
+    await state.update_data(stock=name, snapshot=items, page=page, since=time.time())
+    await remember_panel(state, query.message)
+    await _answer(query)
+    await safe_edit(query.message, text, markup)
+
+
+@router.message(StateFilter(AdInput.delete), F.text)
+async def on_delete_number(message: Message, state: FSMContext, fixer) -> None:
+    data = await _input_allowed(message, state)
+    l10n = fixer.l10n
+    name = data.get("stock")
+    if name not in fixer.autodelivery_config.stocks:
+        await show_in_panel(message, state, *build_stocks_list(fixer))
+        await state.clear()
+        return
+    snapshot: list[str] = data.get("snapshot") or []
+    page = data.get("page", 0)
+    raw = (message.text or "").strip().rstrip(".")
+    notice = None
+    if not raw.isdigit() or not 1 <= int(raw) <= len(snapshot):
+        text, markup, items, page = build_items_view(fixer, name, page, deleting=True)
+        await state.update_data(snapshot=items, page=page, since=time.time())
+        await show_in_panel(message, state, with_error(l10n("ad_bad_number", total=len(items)), text), markup)
+        return
+    number = int(raw)
+    value = snapshot[number - 1]
+    if stocks.remove_item(fixer, name, value):
+        notice = l10n("ad_item_deleted", number=number, value=html.escape(_short(value, VALUE_LIMIT)))
+        logger.info("[автовыдача] Со склада «{}» удалена позиция {}", name, number)
+    else:
+        notice = "⚠️ " + l10n("ad_item_gone", number=number)
+    text, markup, items, page = build_items_view(fixer, name, page, deleting=True, notice=notice)
+    await state.update_data(snapshot=items, page=page, since=time.time())
+    await show_in_panel(message, state, text, markup)
+
+
+# ----------------------------------------------------------------------
+# Лот: включить / сменить склад / выключить
+# ----------------------------------------------------------------------
+
+@router.callback_query(F.data.startswith("adl:"))
+async def cb_lot(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    await state.clear()
+    item = await _load_item(query, fixer, query.data.split(":")[1])
+    if item is None:
+        return
+    await _answer(query)
+    await safe_edit(query.message, *build_lot_view(fixer, item, _origin(query.data, 2)))
+
+
+@router.callback_query(F.data.startswith("adlon:"))
+async def cb_lot_choose(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    await state.clear()
+    item = await _load_item(query, fixer, query.data.split(":")[1])
+    if item is None:
+        return
+    await _answer(query)
+    await safe_edit(query.message, *build_choose_stock(fixer, item, _origin(query.data, 2)))
+
+
+@router.callback_query(F.data.startswith("adlpk:"))
+async def cb_lot_pick(query: CallbackQuery, fixer) -> None:
+    parts = query.data.split(":")
+    item = await _load_item(query, fixer, parts[1])
+    if item is None:
+        return
+    stock = stock_by_index(fixer, _int_part(query.data, 2))
+    origin = _origin(query.data, 3)
+    if stock is None:
+        await _answer(query)
+        await safe_edit(query.message, *build_choose_stock(fixer, item, origin, fixer.l10n("ad_stock_missing")))
+        return
+    bind_item(fixer, item, stock)
+    logger.info("[автовыдача] Лот «{}» привязан к складу «{}»", item.name, stock)
+    await _answer(query)
+    await safe_edit(query.message, *build_lot_view(
+        fixer, item, origin, notice=fixer.l10n("ad_lot_enabled", stock=html.escape(stock))))
+
+
+@router.callback_query(F.data.startswith("adloff:"))
+async def cb_lot_off(query: CallbackQuery, fixer) -> None:
+    item = await _load_item(query, fixer, query.data.split(":")[1])
+    if item is None:
+        return
+    unbind_item(fixer, item)
+    logger.info("[автовыдача] Лот «{}» отвязан от склада", item.name)
+    await _answer(query)
+    await safe_edit(query.message, *build_lot_view(
+        fixer, item, _origin(query.data, 2), notice=fixer.l10n("ad_lot_disabled")))
+
+
+def _legacy_lot(fixer, query_data: str):
+    name = stock_by_index(fixer, _int_part(query_data, 1))
+    if name is None:
+        return None, None
+    lots = fixer.autodelivery_config.lots_of(name)
+    index = _int_part(query_data, 2)
+    return name, (lots[index] if 0 <= index < len(lots) else None)
+
+
+@router.callback_query(F.data.regexp(r"^adu:\d+:\d+$"))
+async def cb_legacy_lot(query: CallbackQuery, fixer) -> None:
+    """Привязка старого формата (по названию), лота нет на витрине: можно только отвязать."""
+    l10n = fixer.l10n
+    stock, found = _legacy_lot(fixer, query.data)
+    if found is None:
+        await _answer(query, l10n("ad_stock_missing"), alert=True)
+        return
+    key, lot = found
+    index = stock_index(fixer, stock)
+    text = l10n("ad_legacy_title", name=html.escape(lot.name or key), stock=html.escape(stock))
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=l10n("ad_btn_unbind"), callback_data=f"aduok:{query.data[4:]}")],
+        nav_row(l10n, f"ad:s:{index}"),
+    ])
+    await _answer(query)
+    await safe_edit(query.message, text, markup)
+
+
+@router.callback_query(F.data.regexp(r"^aduok:\d+:\d+$"))
+async def cb_legacy_unbind(query: CallbackQuery, fixer) -> None:
+    stock, found = _legacy_lot(fixer, query.data)
+    if found is None:
+        await _answer(query, fixer.l10n("ad_stock_missing"), alert=True)
+        return
+    del fixer.autodelivery_config.lots[found[0]]
+    stocks.save(fixer)
+    await _answer(query, fixer.l10n("ad_lot_disabled"))
+    await safe_edit(query.message, *build_stock_view(fixer, stock))
+
+
+# ----------------------------------------------------------------------
+# Уведомления «Товар не выдан» / «Выдача прервалась»
+# ----------------------------------------------------------------------
+
+def _with_outcome(message: Message, line: str) -> str:
+    """Текст уведомления: всё до разделителя ━━━, затем итог."""
+    text = message.html_text if message.text or message.caption else ""
+    head = text.split(SEPARATOR)[0].rstrip("\n")
+    return f"{head}\n{SEPARATOR}\n{line}"
+
+
+def _close_markup(l10n) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("btn_close"), callback_data="close")]])
+
+
+@router.callback_query(F.data.regexp(r"^adn:(give|again):[\w-]+$"))
+async def cb_notify_give(query: CallbackQuery, fixer) -> None:
+    from .deals_in_work import deliver_from_stock
+
+    l10n = fixer.l10n
+    _, action, deal_id = query.data.split(":")
+    if fixer.account is None or not getattr(fixer, "playerok_connected", False):
+        await _answer(query, l10n("deal_confirm_offline"), alert=True)
+        return
+    try:
+        deal = await asyncio.to_thread(fixer.account.get_deal, deal_id)
+    except Exception as exc:
+        await _answer(query, l10n("dw_give_failed", error=str(exc)[:150]), alert=True)
+        return
+    chat_id = getattr(getattr(deal, "chat", None), "id", None)
+    if not chat_id:
+        await _answer(query, l10n("dw_give_no_chat"), alert=True)
+        return
+    result, error = await asyncio.to_thread(deliver_from_stock, fixer, deal, chat_id, action == "again")
+    if result == "failed":
+        await _answer(query, l10n("dw_give_failed", error=(error or "?")[:150]), alert=True)
+        return
+    await _answer(query, l10n("dw_give_" + result), alert=True)
+    if result in ("ok", "given"):
+        line = l10n("adn_given") if result == "ok" else l10n("dw_give_given")
+        await safe_edit(query.message, _with_outcome(query.message, line), _close_markup(l10n))
+
+
+@router.callback_query(F.data.regexp(r"^adn:done:[\w-]+$"))
+async def cb_notify_done(query: CallbackQuery, fixer) -> None:
+    l10n = fixer.l10n
+    deal_id = query.data.split(":")[2]
+    ledger = getattr(getattr(fixer, "autodelivery_manager", None), "ledger", None)
+    if ledger is not None:
+        ledger.mark_sent(deal_id)
+    logger.info("[автовыдача] Прерванная выдача по сделке {} отмечена выданной", deal_id)
+    await _answer(query)
+    await safe_edit(query.message, _with_outcome(query.message, l10n("adn_marked")), _close_markup(l10n))

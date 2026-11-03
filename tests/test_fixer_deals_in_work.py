@@ -235,10 +235,11 @@ def test_give_stub_when_no_stock(fixer):
 
 
 def _with_stock(fixer, tmp_path, stock="KEY-1\nKEY-2\n"):
-    from fixer.settings import AutoDeliveryLot
+    from fixer.settings import AutoDeliveryLot, AutoDeliveryStock
     path = tmp_path / "stock.txt"
     path.write_text(stock, encoding="utf-8")
-    fixer.autodelivery_config.lots["Лот 1"] = AutoDeliveryLot(stock_file=str(path))
+    fixer.autodelivery_config.stocks["Лот 1"] = AutoDeliveryStock(file=str(path))
+    fixer.autodelivery_config.lots["Лот 1"] = AutoDeliveryLot(stock="Лот 1", name="Лот 1")
     fixer.autodelivery_manager = AutoDeliveryManager(
         config={"Лот 1": str(path)}, delivery_text_template="Ваш товар: {item}",
         ledger_path=str(tmp_path / "ledger.db"),

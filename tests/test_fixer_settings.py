@@ -5,6 +5,7 @@ from fixer.first_setup import check_token, normalize_cookies
 from fixer.settings import (
     AutoDeliveryConfig,
     AutoDeliveryLot,
+    AutoDeliveryStock,
     AutoResponseConfig,
     ConfigError,
     MainSettings,
@@ -107,28 +108,35 @@ def test_autoresponse_blank_response_rejected(tmp_path):
 
 
 def test_autodelivery_roundtrip(tmp_path):
-    config = AutoDeliveryConfig(lots={
-        "Лот с пробелами": AutoDeliveryLot(stock_file="storage/stock/a.txt", deactivate_when_empty=True),
-    })
+    config = AutoDeliveryConfig(
+        stocks={"Склад с пробелами": AutoDeliveryStock(file="storage/stock/a.txt", deactivate_when_empty=True,
+                                                         infinite=True)},
+        lots={"1f1b8e6f-95a0": AutoDeliveryLot(stock="Склад с пробелами", name="⚡ Лот", item_id="1f1b8e6f-95a0",
+                                              created_at="2026-09-25T13:42:39.061Z", image_id="img-1")},
+    )
     path = tmp_path / "ad.toml"
     save_autodelivery_config(config, str(path))
     loaded = load_autodelivery_config(str(path))
-    assert loaded.lots["Лот с пробелами"].deactivate_when_empty is True
+    assert loaded == config
 
 
-def test_old_restore_options_in_configs_are_ignored(tmp_path):
-    """Старое автовосстановление удалено: прежние ключи в конфигах не ломают запуск."""
+def test_old_format_is_moved_to_stocks(tmp_path):
+    """Старый формат (у лота свой stock_file) переносится: склад с названием лота, лот к нему привязан.
+    Прежний ключ автовосстановления не ломает запуск."""
     path = tmp_path / "ad.toml"
-    path.write_text('[lots."Лот"]\nstock_file = "a.txt"\nrestore = true\n', encoding="utf-8")
-    assert load_autodelivery_config(str(path)).lots["Лот"].stock_file == "a.txt"
+    path.write_text('[lots."Лот"]\nstock_file = "a.txt"\nrestore = true\ndeactivate_when_empty = true\n',
+                    encoding="utf-8")
+    config = load_autodelivery_config(str(path))
+    assert config.stocks["Лот"].file == "a.txt" and config.stocks["Лот"].deactivate_when_empty is True
+    assert config.lots["Лот"].stock == "Лот" and config.lots["Лот"].name == "Лот"
     from fixer.settings import ModulesSettings
     assert not hasattr(ModulesSettings(**{"autorestore": True}), "autorestore")
 
 
-def test_autodelivery_requires_stock_file(tmp_path):
+def test_lot_must_point_to_existing_stock(tmp_path):
     path = tmp_path / "ad.toml"
-    path.write_text("[lots.\"Лот\"]\nrestore = true\n", encoding="utf-8")
-    with pytest.raises(ConfigError, match="stock_file"):
+    path.write_text('[lots."id-1"]\nstock = "Нет такого"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="несуществующий склад"):
         load_autodelivery_config(str(path))
 
 

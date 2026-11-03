@@ -25,6 +25,7 @@ from loguru import logger
 
 from playerokapi.autodelivery import AutoDeliveryManager
 
+from ... import stocks
 from ...sales_stats import seller_tz
 from .common import nav_row, paginate, pager_row, safe_edit
 from .deal_actions import _confirm_with_retry, _is_not_found
@@ -144,52 +145,62 @@ def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: st
 # Выдача со склада
 # ----------------------------------------------------------------------
 
-def give_state(fixer, deal) -> str:
-    """Можно ли выдать товар со склада: ready / none / empty / given."""
+def give_state(fixer, deal, force: bool = False) -> str:
+    """Можно ли выдать товар со склада: ready / none / empty / given.
+
+    `force` — выдать ещё раз по прерванной выдаче (журнал «reserved»)."""
     manager = getattr(fixer, "autodelivery_manager", None)
-    name = _item_name(deal)
-    if manager is None or name not in fixer.autodelivery_config.lots:
+    if manager is None:
+        return "none"
+    stock = stocks.stock_for_deal(fixer, deal)
+    if stock is None:
         return "none"
     ledger = getattr(manager, "ledger", None)
-    if ledger is not None and ledger.get_state(deal.id) in ("reserved", "sent"):
-        return "given"
+    if ledger is not None:
+        state = ledger.get_state(deal.id)
+        if state == "sent" or (state == "reserved" and not force):
+            return "given"
     with suppress(Exception):
-        if manager.get_stock_size(name) <= 0:
+        if stocks.size(fixer, stock) <= 0:
             return "empty"
     return "ready"
 
 
-def deliver_from_stock(fixer, deal, chat_id: str) -> tuple[str, str | None]:
+def deliver_from_stock(fixer, deal, chat_id: str, force: bool = False) -> tuple[str, str | None]:
     """Забирает позицию со склада и шлёт покупателю. Возвращает (итог, ошибка).
 
     Итог: ``ok`` / ``none`` / ``empty`` / ``given`` / ``failed``. Синхронно — звать из потока.
     """
-    state = give_state(fixer, deal)
+    stocks.resolve_delivery(fixer, deal, fetch=True)
+    state = give_state(fixer, deal, force)
     if state != "ready":
         return state, None
     manager = fixer.autodelivery_manager
+    stock = stocks.stock_for_deal(fixer, deal)
     name = _item_name(deal)
     # Мимо тумблера автовыдачи: вы нажали кнопку сами.
-    value = AutoDeliveryManager.reserve(manager, name)
+    value = AutoDeliveryManager.reserve(manager, stock)
     if value is None:
         return "empty", None
     ledger = getattr(manager, "ledger", None)
     if ledger is not None:
-        ledger.mark_reserved(deal.id, name)
+        ledger.mark_reserved(deal.id, name, stock)
     try:
         fixer.account.send_message(chat_id, manager.format_delivery_text(value))
     except Exception as exc:
         logger.warning("[в работе] Товар по сделке {} не отправлен — возвращаю на склад: {}", deal.id, exc)
         try:
-            manager.restore(name, value)
+            manager.restore(stock, value)
             if ledger is not None:
                 ledger.mark_restored(deal.id)
         except Exception:
-            logger.error("[в работе] Не удалось вернуть товар на склад лота {!r}", name)
+            logger.error("[в работе] Не удалось вернуть товар на склад {!r}", stock)
         return "failed", str(exc).strip() or type(exc).__name__
     if ledger is not None:
         ledger.mark_sent(deal.id)
-    logger.info("[в работе] Товар по лоту {!r} выдан со склада вручную (сделка {})", name, deal.id)
+    with suppress(Exception):
+        manager.note_result(deal.id, "sent")
+    logger.info("[в работе] Товар со склада {!r} выдан вручную (сделка {})", stock, deal.id)
     return "ok", None
 
 
@@ -226,6 +237,8 @@ async def show_list(query: CallbackQuery, fixer, page: int) -> None:
 
 async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False) -> None:
     tracker = fixer.deals_in_work
+    with suppress(Exception):
+        await asyncio.to_thread(stocks.resolve_delivery, fixer, deal, True)
     notifier = getattr(fixer, "notifier", None)
     section = (await _sections_for(fixer, [deal])).get(deal.id)
     date = (await _dates(fixer, [deal])).get(deal.id)

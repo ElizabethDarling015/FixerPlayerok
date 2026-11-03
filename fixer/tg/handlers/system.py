@@ -95,6 +95,7 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_new_deal", "test:new_deal"),
         ("test_deal_confirmed", "test:deal_confirmed"),
         ("test_delivery_ok", "test:delivery_ok"),
+        ("test_delivery_failed", "test:delivery_failed"),
         ("test_new_review", "test:new_review"),
     ],
     [
@@ -105,7 +106,9 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_item_raised", "test:item_raised"),
         ("test_no_balance", "test:no_balance"),
         ("test_raise_limit", "test:raise_limit"),
+        ("test_stock_low", "test:stock_low"),
         ("test_stock_empty", "test:stock_empty"),
+        ("test_delivery_interrupted", "test:delivery_interrupted"),
         ("test_item_expired", "test:item_expired"),
         ("test_error", "test:error"),
         ("test_started", "test:started"),
@@ -402,7 +405,7 @@ async def cb_test_delivery_ok(query: CallbackQuery, fixer) -> None:
         "notif_delivery_ok",
         section="Steam → Ключи",
         item="Ключ активации Windows 11",
-        stock="42",
+        stock=l10n("ad_left", count=42),
     )
     
     markup = _sample_markup(l10n, "test:delivery_ok")
@@ -570,10 +573,35 @@ async def cb_test_no_balance(query: CallbackQuery, fixer) -> None:
 
 @router.callback_query(F.data == "test:stock_empty")
 async def cb_test_stock_empty(query: CallbackQuery, fixer) -> None:
-    # Вторая часть — когда у лота включено «Снять с продажи при пустом складе».
-    text = (fixer.l10n("notif_stock_empty", item="Ключ активации Windows 11")
+    # Вторая часть — когда у склада включено «Снимать с продажи при пустом складе».
+    text = (fixer.l10n("notif_stock_empty", stock="Windows 11 ключи")
             + "\n\n" + fixer.l10n("notif_stock_empty_paused"))
     await _show_sample(query, fixer, "test:stock_empty", text)
+
+
+@router.callback_query(F.data == "test:stock_low")
+async def cb_test_stock_low(query: CallbackQuery, fixer) -> None:
+    """Образец: на складе осталось 10 позиций или меньше (один раз до пополнения)."""
+    text = fixer.l10n("notif_stock_low", stock="Gemini 18 мес", left=10)
+    await _show_sample(query, fixer, "test:stock_low", text)
+
+
+@router.callback_query(F.data == "test:delivery_failed")
+async def cb_test_delivery_failed(query: CallbackQuery, fixer) -> None:
+    """Образец: товар не выдан (в настоящем — «❌ Закрыть» и «📦 Выдать со склада»)."""
+    l10n = fixer.l10n
+    text = l10n("notif_delivery_failed", section="Gemini → Подписки",
+                item="⚡🌟 Gemini AI PRO | 18 МЕСЯЦЕВ | БЕЗ ВХОДА", buyer="buyer123",
+                reason=l10n("adn_reason_empty", stock="Gemini 18 мес"))
+    await _show_sample(query, fixer, "test:delivery_failed", text)
+
+
+@router.callback_query(F.data == "test:delivery_interrupted")
+async def cb_test_delivery_interrupted(query: CallbackQuery, fixer) -> None:
+    """Образец: выдача прервалась (в настоящем — «🔁 Выдать ещё раз» и «✅ Выдано»)."""
+    text = fixer.l10n("notif_delivery_interrupted", section="Gemini → Подписки",
+                      item="⚡🌟 Gemini AI PRO | 18 МЕСЯЦЕВ | БЕЗ ВХОДА", buyer="buyer123")
+    await _show_sample(query, fixer, "test:delivery_interrupted", text)
 
 
 @router.callback_query(F.data == "test:item_expired")

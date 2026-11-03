@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from fixer.modules.showcase import ShowcaseModule
-from fixer.settings import AutoDeliveryLot
+from fixer.settings import AutoDeliveryLot, AutoDeliveryStock
 from fixer.tg.handlers import items as items_panel
 from fixer_helpers import make_chat, make_fixer
 from playerokapi.common.enums import ItemDealDirections, ItemStatuses, PriorityTypes
@@ -167,6 +169,13 @@ class FakeNotifier:
         self.expired.append(item.id)
 
 
+@pytest.fixture(autouse=True)
+def _no_config_writes(monkeypatch):
+    """Сверка привязок с витриной сохраняет autodelivery.toml — в тестах только в памяти."""
+    from fixer import stocks
+    monkeypatch.setattr(stocks, "save", stocks.apply)
+
+
 def showcase(storefront_items, stock=None, deactivate=False):
     fixer = make_fixer()
     fixer.notifier = FakeNotifier()
@@ -175,8 +184,10 @@ def showcase(storefront_items, stock=None, deactivate=False):
         items=[it for it in storefront_items if it.status in status], page_info=None)
     fixer.account.discontinue_item = lambda item_id: fixer.account.discontinued.append(item_id)
     if stock is not None:
-        fixer.autodelivery_config.lots["Лот 1"] = AutoDeliveryLot(stock_file="a.txt", deactivate_when_empty=deactivate)
-        fixer.autodelivery_manager = SimpleNamespace(get_stock_size=lambda name: stock)
+        fixer.autodelivery_config.stocks["Склад 1"] = AutoDeliveryStock(file="a.txt", deactivate_when_empty=deactivate)
+        fixer.autodelivery_config.lots["Лот 1"] = AutoDeliveryLot(stock="Склад 1", name="Лот 1")
+        fixer.autodelivery_manager = SimpleNamespace(get_stock_size=lambda name: stock, stock_paths={"Склад 1": "a.txt"},
+                                                     results={"deal-1": ("sent", None)}, ledger=None)
     return ShowcaseModule(fixer), fixer
 
 
@@ -197,11 +208,11 @@ async def test_empty_stock_pauses_lot_when_enabled():
     module, fixer = showcase([lot(1)], stock=0, deactivate=True)
     await module.check_after_sale(deal())
     assert fixer.account.discontinued == ["it-1"]
-    assert fixer.notifier.stock_empty == [("Лот 1", True)] and fixer.notifier.reactions == [("deal-1", "👎")]
+    assert fixer.notifier.stock_empty == [("Склад 1", True)] and fixer.notifier.reactions == [("deal-1", "👎")]
 
     module, fixer = showcase([lot(1)], stock=0, deactivate=False)
     await module.check_after_sale(deal())
-    assert fixer.account.discontinued == [] and fixer.notifier.stock_empty == [("Лот 1", False)]
+    assert fixer.account.discontinued == [] and fixer.notifier.stock_empty == [("Склад 1", False)]
     assert fixer.notifier.reactions == [("deal-1", "⚡")]
 
 

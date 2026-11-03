@@ -20,6 +20,7 @@ from playerokapi.common.enums import EventTypes
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, LinkPreviewOptions
 
+from .. import stocks
 from . import chat_kinds
 from .api_cache import TTLCache
 from .reactions import DealReactions
@@ -366,6 +367,37 @@ def message_image_urls(message) -> list[str]:
     return urls
 
 
+def delivery_failed_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
+    """«⚠️ Товар не выдан»: закрыть или выдать со склада ещё раз."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("btn_close"), callback_data="close"),
+        InlineKeyboardButton(text=l10n("adn_btn_give"), callback_data=f"adn:give:{deal_id}"),
+    ]])
+
+
+def delivery_interrupted_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
+    """«⚠️ Выдача прервалась»: выдать ещё раз или отметить выданным."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("adn_btn_again"), callback_data=f"adn:again:{deal_id}"),
+        InlineKeyboardButton(text=l10n("adn_btn_done"), callback_data=f"adn:done:{deal_id}"),
+    ]])
+
+
+def delivery_reason(l10n, result: str, error: str | None, stock: str | None) -> str:
+    """Причина «Товар не выдан» строкой (уже экранированной)."""
+    if result == "empty":
+        return l10n("adn_reason_empty", stock=_esc(stock or "?"))
+    if result == "twin":
+        return l10n("adn_reason_twin", stock=_esc(stock or "?"))
+    if result == "no_chat":
+        return l10n("adn_reason_no_chat")
+    text = (error or "").strip()
+    lowered = text.lower()
+    if any(word in lowered for word in ("timeout", "timed out", "connect", "resolve", "network", "сеть")):
+        return l10n("adn_reason_network", error=_esc(text[:200]))
+    return l10n("adn_reason_failed", error=_esc(text[:200] or "?"))
+
+
 def new_deal_keyboard(l10n, deal_id: str | None):
     """Кнопки под «Новой сделкой»: подтвердить выдачу (если есть ID сделки) и свернуть."""
     row = []
@@ -386,6 +418,8 @@ class Notifier:
         self.reply_map: dict[tuple[int, int], str] = {}
         # Дедупликация: защита от повторных уведомлений по одной и той же сделке
         self._notified_deal_events: set[str] = set()
+        #: Сделки, по которым уже сообщён итог автовыдачи.
+        self._delivery_notified: set[str] = set()
         # Хранилище отправленных сообщений для последующего удаления
         # Загружается из файла, чтобы пережить перезапуск бота
         # {chat_id: [(message_id, timestamp), ...]}
@@ -868,11 +902,71 @@ class Notifier:
     # Новая сделка
     # ------------------------------------------------------------------
 
-    def _autodelivery_active(self, item_name: str | None) -> bool:
-        """Авто-выдача ботом реально включена для этого лота (модуль включён и склад настроен)."""
-        if not item_name or not self.fixer.settings.modules.autodelivery:
+    def _autodelivery_active(self, deal) -> bool:
+        """Авто-выдача ботом реально включена для лота сделки (модуль включён, лот привязан)."""
+        if deal is None or not self.fixer.settings.modules.autodelivery:
             return False
-        return item_name in self.fixer.autodelivery_config.lots
+        match = stocks.resolve_delivery(self.fixer, deal, fetch=False)
+        return match is not None and match.exact
+
+    # ------------------------------------------------------------------
+    # Итог автовыдачи
+    # ------------------------------------------------------------------
+
+    async def _notify_delivery_outcome(self, deal) -> None:
+        """«📦 Товар выдан» (+ «осталось мало») или «⚠️ Товар не выдан» с причиной."""
+        manager = self.fixer.autodelivery_manager
+        results = getattr(manager, "results", None) if manager is not None else None
+        if not results or deal.id not in results:
+            return
+        result, error = results[deal.id]
+        l10n = self.fixer.l10n
+        item_name = deal.item.name if getattr(deal, "item", None) else "?"
+        stock = stocks.stock_for_deal(self.fixer, deal)
+        section = await self._resolve_section_via_deal_api(deal)
+        if result == "sent":
+            if self._toggles.delivery:
+                await self._send_all(l10n(
+                    "notif_delivery_ok",
+                    section=_esc(section),
+                    item=_esc(item_name),
+                    stock=_esc(stocks.left_text(self.fixer, stock) if stock else "?"),
+                ))
+            low = stocks.check_low(self.fixer, stock) if stock else None
+            if low is not None and self._toggles.stock_empty:
+                await self._send_all(l10n("notif_stock_low", stock=_esc(stock), left=low),
+                                     reply_markup=close_keyboard(l10n))
+            return
+        reason = delivery_reason(l10n, result, error, stock)
+        buyer = getattr(getattr(deal, "user", None), "username", None) or "?"
+        chat_id = await self._resolve_deal_chat_id(deal)
+        await self._send_all(
+            l10n("notif_delivery_failed", section=_esc(section), item=_esc(item_name),
+                 buyer=_esc(buyer), reason=reason),
+            remember_chat=chat_id,
+            reply_markup=delivery_failed_keyboard(l10n, deal.id),
+        )
+
+    async def notify_delivery_interrupted(self, deal_id: str, item_name: str | None) -> None:
+        """Выдача прервалась в прошлом запуске: товар снят со склада, дошёл ли — неизвестно."""
+        l10n = self.fixer.l10n
+        buyer, section, chat_id = "?", "?", None
+        account = self.fixer.account
+        if account is not None:
+            try:
+                deal = await asyncio.to_thread(account.get_deal, deal_id)
+                buyer = getattr(getattr(deal, "user", None), "username", None) or "?"
+                item_name = getattr(getattr(deal, "item", None), "name", None) or item_name
+                section = await self._resolve_section_via_deal_api(deal)
+                chat_id = await self._resolve_deal_chat_id(deal)
+            except Exception as exc:
+                logger.debug("Сделка {} прерванной выдачи не загрузилась: {}", deal_id, exc)
+        await self._send_all(
+            l10n("notif_delivery_interrupted", section=_esc(section), item=_esc(item_name or "?"),
+                 buyer=_esc(buyer)),
+            remember_chat=chat_id,
+            reply_markup=delivery_interrupted_keyboard(l10n, deal_id),
+        )
 
     async def _notify_new_deal(self, deal) -> None:
         l10n = self.fixer.l10n
@@ -892,7 +986,7 @@ class Notifier:
             buyer=_esc(buyer),
             price=_esc(price),
             chat_id=_esc(deal_chat_id or "—"),
-            autodelivery=self._autodelivery_active(item_name),
+            autodelivery=self._autodelivery_active(deal),
         )
         # Кнопки — пока сделка оплачена и ждёт выдачи; «Свернуть» есть всегда.
         deal_id = getattr(deal, "id", None) if raw_status == "PAID" else None
@@ -1058,6 +1152,22 @@ class Notifier:
                              fallback_text=fallback)
 
     async def on_event(self, event) -> None:
+        try:
+            await self._on_event(event)
+        finally:
+            # Итог автовыдачи — после «Новой сделки» и вне её дедупликации: «Новая сделка»
+            # могла прийти раньше по NEW_DEAL, а выдача случается только по ITEM_PAID.
+            deal = getattr(event, "deal", None)
+            if event.type is EventTypes.ITEM_PAID and deal is not None and getattr(deal, "id", None):
+                key = f"DELIVERY:{deal.id}"
+                if key not in self._delivery_notified:
+                    self._delivery_notified.add(key)
+                    try:
+                        await self._notify_delivery_outcome(deal)
+                    except Exception:
+                        logger.exception("Не удалось сообщить итог автовыдачи по сделке {}", deal.id)
+
+    async def _on_event(self, event) -> None:
         l10n = self.fixer.l10n
         event_type = event.type
 
@@ -1092,22 +1202,6 @@ class Notifier:
             if self._toggles.new_deal:
                 await self._notify_new_deal(deal)
 
-            # Уведомление «Товар выдан» — только для выдачи самим ботом (модуль авто-выдачи):
-            # журнал выдач говорит «sent». Выдачу силами сайта (данные в карточке товара)
-            # отдельно не дублируем.
-            if event_type is EventTypes.ITEM_PAID and deal is not None:
-                manager = self.fixer.autodelivery_manager
-                if (self._toggles.delivery and manager is not None
-                        and manager.ledger is not None
-                        and manager.ledger.get_state(deal.id) == "sent"):
-                    item_name = deal.item.name if deal.item else "?"
-                    section = await self._resolve_section_via_deal_api(deal)
-                    await self._send_all(l10n(
-                        "notif_delivery_ok",
-                        section=_esc(section),
-                        item=_esc(item_name),
-                        stock=manager.get_stock_size(item_name),
-                    ))
 
         elif event_type is EventTypes.NEW_MESSAGE and self._toggles.new_message:
             await self._notify_new_message(event)
@@ -1391,10 +1485,10 @@ class Notifier:
         if self._toggles.errors:
             await self._send_all(self.fixer.l10n("notif_error", error=_esc(error_text)))
 
-    async def notify_stock_empty(self, item_name: str, paused: bool = False) -> None:
+    async def notify_stock_empty(self, stock: str, paused: bool = False) -> None:
         if self._toggles.stock_empty:
             l10n = self.fixer.l10n
-            text = l10n("notif_stock_empty", item=_esc(item_name))
+            text = l10n("notif_stock_empty", stock=_esc(stock))
             if paused:
                 text += "\n\n" + l10n("notif_stock_empty_paused")
             await self._send_all(text, reply_markup=close_keyboard(l10n))

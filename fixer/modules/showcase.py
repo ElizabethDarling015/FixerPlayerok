@@ -2,9 +2,10 @@
 
 После оплаты (через несколько секунд, чтобы Playerok успел сделать проданную копию):
 
-* склад автовыдачи этого лота пуст → уведомление «Склад пуст»; если у лота включено
-  «🛑 Снять с продажи при пустом складе» — бот снимает лот с продажи (иначе
-  с «Оставлять в продаже» его продолжат покупать без товара);
+* склад автовыдачи этого лота пуст → уведомление «Склад пуст»; если у склада включено
+  «🛑 Снять с продажи при пустом складе» — бот снимает с продажи все лоты этого склада
+  (иначе с «Оставлять в продаже» их продолжат покупать без товара);
+* привязки автовыдачи сверяются с витриной (новые названия и картинки лотов);
 * на уведомление «Новая сделка» ставится реакция: ⚡ — лот остался на витрине,
   👎 — лота на витрине нет (нужно выставить заново или он снят из-за пустого склада).
 
@@ -23,8 +24,10 @@ from loguru import logger
 
 from playerokapi.common.enums import EventTypes, ItemDealDirections, ItemStatuses
 
+from .. import stocks
+from ..autodelivery_binding import normalize_name
 from ..settings import STORAGE_DIR
-from ..storefront import fetch_items, find_on_sale
+from ..storefront import ACTIVE_STATUSES, fetch_items
 from ..tg import reactions
 from .base import BaseModule
 
@@ -34,6 +37,22 @@ CHECK_DELAY = 15.0
 EXPIRED_INTERVAL = 6 * 3600
 EXPIRED_FIRST_DELAY = 60.0
 EXPIRED_SEEN_FILE = os.path.join(STORAGE_DIR, "expired_seen.json")
+
+
+def _find_on_sale(active, match, name):
+    """Лот сделки на витрине: по привязке (ID лота), иначе по названию."""
+    if match is not None and match.exact:
+        item_id = match.lot.item_id or match.key
+        for item in active:
+            if getattr(item, "id", None) == item_id:
+                return item
+    wanted = normalize_name(name)
+    if not wanted:
+        return None
+    for item in active:
+        if normalize_name(getattr(item, "name", None)) == wanted:
+            return item
+    return None
 
 
 class ShowcaseModule(BaseModule):
@@ -76,22 +95,37 @@ class ShowcaseModule(BaseModule):
         if account is None:
             return
         name = getattr(getattr(deal, "item", None), "name", None)
-        on_sale = await asyncio.to_thread(find_on_sale, account, name)
+        active = await asyncio.to_thread(fetch_items, account, ACTIVE_STATUSES)
+        stocks.refresh(self.fixer, active)
+        match = await asyncio.to_thread(stocks.resolve_delivery, self.fixer, deal, True)
+        on_sale = _find_on_sale(active, match, name)
 
-        lot = self.fixer.autodelivery_config.lots.get(name or "")
-        manager = getattr(self.fixer, "autodelivery_manager", None)
-        if lot is not None and manager is not None and manager.get_stock_size(name) <= 0:
+        stock = stocks.stock_for_deal(self.fixer, deal)
+        if stock is not None and not stocks.is_infinite(self.fixer, stock) \
+                and stocks.size(self.fixer, stock) <= 0:
+            conf = self.fixer.autodelivery_config.stocks[stock]
             paused = False
-            if lot.deactivate_when_empty and on_sale is not None:
-                try:
-                    await asyncio.to_thread(account.discontinue_item, on_sale.id)
-                    paused, on_sale = True, None
-                    logger.warning("[витрина] Склад «{}» пуст — лот снят с продажи", name)
-                except Exception:
-                    logger.exception("[витрина] Не удалось снять с продажи «{}»", name)
-            if notifier is not None:
+            if conf.deactivate_when_empty:
+                bound = {lot.item_id or key for key, lot in self.fixer.autodelivery_config.lots_of(stock)}
+                if on_sale is not None:
+                    bound.add(on_sale.id)
+                for item in active:
+                    if getattr(item, "id", None) not in bound:
+                        continue
+                    try:
+                        await asyncio.to_thread(account.discontinue_item, item.id)
+                        paused = True
+                        if on_sale is not None and item.id == on_sale.id:
+                            on_sale = None
+                        logger.warning("[витрина] Склад «{}» пуст — лот «{}» снят с продажи", stock, item.name)
+                    except Exception:
+                        logger.exception("[витрина] Не удалось снять с продажи «{}»", item.name)
+            manager = getattr(self.fixer, "autodelivery_manager", None)
+            result = (getattr(manager, "results", None) or {}).get(deal.id, (None, None))[0]
+            # Товар не выдан из-за пустого склада — об этом уже есть «⚠️ Товар не выдан».
+            if notifier is not None and (paused or result == "sent"):
                 with contextlib.suppress(Exception):
-                    await notifier.notify_stock_empty(name, paused=paused)
+                    await notifier.notify_stock_empty(stock, paused=paused)
 
         if notifier is not None:
             emoji = reactions.ON_SALE if on_sale is not None else reactions.OFF_SALE

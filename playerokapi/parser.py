@@ -389,7 +389,7 @@ def item(data: dict | None) -> types.Item | None:
     """Собирает `Item` (используется как для чужих лотов, так и для общих запросов `get_item`)."""
     if not data:
         return None
-    return types.Item(
+    result = types.Item(
         id=data.get("id"),
         slug=data.get("slug"),
         name=data.get("name"),
@@ -410,6 +410,10 @@ def item(data: dict | None) -> types.Item | None:
         status=ItemStatuses.__members__.get(data.get("status")),
         user=user_profile(data.get("user")),
     )
+    # Дата создания лота. У проданной копии в сделке она та же, что у исходного лота
+    # витрины, — по ней Fixer узнаёт, с какого лота продажа (ID у копии новый).
+    result.created_at = data.get("createdAt")
+    return result
 
 
 def my_item(data: dict | None) -> types.MyItem | None:

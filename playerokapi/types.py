@@ -580,6 +580,9 @@ class Item:
     и т.п.) используйте `MyItem`, который возвращает `Account.get_item()`/`Account.get_my_items()`.
     """
 
+    #: Дата создания лота (ISO-строка Playerok), если пришла в ответе.
+    created_at: str | None = None
+
     def __init__(self, id: str, slug: str | None, name: str | None, description: str | None,
                  obtaining_type: GameCategoryObtainingType | None, price: int | None, raw_price: int | None,
                  priority: PriorityTypes | None, priority_position: int | None, attachments: list[FileObject],

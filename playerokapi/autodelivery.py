@@ -24,6 +24,12 @@
 момент записи не оставит склад в полузаписанном состоянии.
 
 Конфигурация — простой JSON вида `{"название лота": "путь/к/складу.txt"}` (см. `AutoDeliveryManager.load_config`).
+
+Ключ склада по умолчанию — название лота. Чтобы узнавать лот иначе (например, по ID исходного лота,
+как это делает Fixer), переопределите `resolve_stock()`.
+
+**Бесконечный склад** (ключ в `infinite`): одна позиция выдаётся каждому покупателю и со склада
+не убывает.
 """
 from __future__ import annotations
 
@@ -118,6 +124,11 @@ class AutoDeliveryManager:
                  delivery_text_template: str = "Спасибо за покупку! Вот ваш товар:\n{item}",
                  ledger_path: str | None = "autodelivery_ledger.sqlite3"):
         self.stock_paths: dict[str, str] = {}
+        #: Ключи бесконечных складов: позиция выдаётся каждому и не убывает.
+        self.infinite: set[str] = set()
+        #: Итог последней попытки выдачи по сделке: deal_id -> (итог, ошибка).
+        #: Итоги: ``sent``, ``empty``, ``failed``, а также свои у наследников (см. `note_result`).
+        self.results: dict[str, tuple[str, str | None]] = {}
         self.delivery_text_template = delivery_text_template
         self._lock = threading.Lock()
         self.ledger: DeliveryLedger | None = DeliveryLedger(ledger_path) if ledger_path else None
@@ -145,6 +156,29 @@ class AutoDeliveryManager:
         :param stock_path: Путь к текстовому файлу-складу (одна позиция товара на строку).
         """
         self.stock_paths[item_name] = stock_path
+
+    #: Сколько последних итогов выдачи держать в памяти.
+    RESULTS_LIMIT = 500
+
+    def resolve_stock(self, deal) -> str | None:
+        """
+        Ключ склада для оплаченной сделки или `None`, если автовыдача для её лота не настроена.
+
+        По умолчанию — название лота сделки, если для него есть склад. Наследники могут узнавать
+        лот иначе (например, по исходному лоту витрины, а не по названию).
+        """
+        item = getattr(deal, "item", None)
+        name = getattr(item, "name", None)
+        return name if name and name in self.stock_paths else None
+
+    def note_result(self, deal_id: str | None, result: str, error: str | None = None) -> None:
+        """Запоминает итог выдачи по сделке (его читают уведомления)."""
+        if not deal_id:
+            return
+        self.results.pop(deal_id, None)
+        self.results[deal_id] = (result, error)
+        while len(self.results) > self.RESULTS_LIMIT:
+            self.results.pop(next(iter(self.results)))
 
     def get_stock_size(self, item_name: str) -> int:
         """
@@ -191,6 +225,11 @@ class AutoDeliveryManager:
                 logger.warning("Склад авто-выдачи для лота %r пуст", item_name)
                 return None
 
+            if item_name in self.infinite:
+                # Бесконечный склад: та же позиция каждому, файл не меняется.
+                logger.info("Со склада %r выдаётся бесконечная позиция", item_name)
+                return items[0]
+
             item_value, remaining = items[0], items[1:]
             _atomic_write(path, serialize_stock(remaining))
 
@@ -207,6 +246,8 @@ class AutoDeliveryManager:
         :param item_name: Название лота, на склад которого нужно вернуть товар.
         :param item_value: Значение товара (строка или блок, ранее полученные от `reserve()`).
         """
+        if item_name in self.infinite:
+            return  # бесконечная позиция со склада не забиралась
         path = self.stock_paths.get(item_name)
         if not path:
             # Само значение товара в лог не пишем — это секрет (ключ/аккаунт покупателя).
@@ -248,6 +289,36 @@ class AutoDeliveryManager:
             _atomic_write(path, serialize_stock(parse_stock_text(existing) + new_items))
         logger.info("Склад лота %r пополнен: добавлено позиций — %d", item_name, len(new_items))
         return len(new_items)
+
+    def remove_item(self, item_name: str, item_value: str) -> bool:
+        """
+        Удаляет со склада первую позицию, равную `item_value` (потокобезопасно).
+
+        Удаление по значению, а не по номеру: если между показом склада и удалением случилась
+        продажа, номера сдвинулись бы и удалилась бы не та позиция.
+
+        :return: `True`, если позиция нашлась и удалена.
+        """
+        path = self.stock_paths[item_name]
+        wanted = item_value.strip()
+        with self._lock:
+            if not os.path.isfile(path):
+                return False
+            with open(path, "r", encoding="utf-8") as f:
+                items = parse_stock_text(f.read())
+            if wanted not in items:
+                return False
+            items.remove(wanted)
+            _atomic_write(path, serialize_stock(items))
+        logger.info("Со склада %r удалена позиция вручную (осталось: %d)", item_name, len(items))
+        return True
+
+    def replace_stock(self, item_name: str, items: list[str]) -> None:
+        """Заменяет все позиции склада (потокобезопасно, с атомарной записью)."""
+        path = self.stock_paths[item_name]
+        with self._lock:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            _atomic_write(path, serialize_stock([item.strip() for item in items if item.strip()]))
 
     def deliver(self, item_name: str) -> str | None:
         """

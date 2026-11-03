@@ -175,7 +175,9 @@ async def test_new_deal_without_status_and_buttons_only_when_paid():
 
 async def test_new_deal_shows_autodelivery_only_when_configured():
     fixer = make_fixer()
-    fixer.autodelivery_config.lots["WebStorm"] = SimpleNamespace(stock_file="x.txt")
+    from fixer.settings import AutoDeliveryLot, AutoDeliveryStock
+    fixer.autodelivery_config.stocks["WebStorm"] = AutoDeliveryStock(file="x.txt")
+    fixer.autodelivery_config.lots["WebStorm"] = AutoDeliveryLot(stock="WebStorm", name="WebStorm")
     notifier, fixer, bot = make_notifier(fixer)
     await notifier.on_event(NewDealEvent(None, paid_deal()))
     assert "Авто-выдача активна" in bot.sent[0][1]

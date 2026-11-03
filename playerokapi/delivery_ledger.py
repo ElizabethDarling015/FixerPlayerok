@@ -55,6 +55,10 @@ class DeliveryLedger:
                 )
                 """
             )
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(deliveries)")}
+            if "stock" not in columns:
+                # Склад, с которого выдавалась сделка (журналы старых версий его не хранили).
+                self._conn.execute("ALTER TABLE deliveries ADD COLUMN stock TEXT")
 
     def get_state(self, deal_id: str) -> str | None:
         """Возвращает текущее состояние сделки в журнале (`None`, если записи нет)."""
@@ -78,9 +82,20 @@ class DeliveryLedger:
             )
         return cursor.rowcount > 0
 
-    def mark_reserved(self, deal_id: str, item_name: str | None = None) -> None:
-        """Помечает сделку как `reserved` — товар забран со склада, отправка ещё не подтверждена."""
-        self._set_state(deal_id, "reserved", item_name)
+    def mark_reserved(self, deal_id: str, item_name: str | None = None, stock: str | None = None) -> None:
+        """Помечает сделку как `reserved` — товар забран со склада, отправка ещё не подтверждена.
+
+        :param stock: Ключ склада, с которого забран товар (если он не совпадает с названием лота).
+        """
+        self._set_state(deal_id, "reserved", item_name, stock)
+
+    def get_stock(self, deal_id: str) -> str | None:
+        """Ключ склада, с которого выдавалась сделка (`None`, если не записан)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT stock FROM deliveries WHERE deal_id = ?", (deal_id,)
+            ).fetchone()
+        return row[0] if row else None
 
     def mark_sent(self, deal_id: str) -> None:
         """Помечает сделку как `sent` — товар успешно отправлен покупателю."""
@@ -104,19 +119,21 @@ class DeliveryLedger:
             ).fetchall()
         return [(row[0], row[1]) for row in rows]
 
-    def _set_state(self, deal_id: str, state: str, item_name: str | None = None) -> None:
+    def _set_state(self, deal_id: str, state: str, item_name: str | None = None,
+                   stock: str | None = None) -> None:
         if state not in STATES:
             raise ValueError(f"Неизвестное состояние журнала выдач: {state!r}")
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO deliveries (deal_id, state, item_name, updated_at) VALUES (?, ?, ?, ?)
+                INSERT INTO deliveries (deal_id, state, item_name, updated_at, stock) VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(deal_id) DO UPDATE SET
                     state = excluded.state,
                     item_name = COALESCE(excluded.item_name, deliveries.item_name),
+                    stock = COALESCE(excluded.stock, deliveries.stock),
                     updated_at = excluded.updated_at
                 """,
-                (deal_id, state, item_name, time.time()),
+                (deal_id, state, item_name, time.time(), stock),
             )
 
     def close(self) -> None:

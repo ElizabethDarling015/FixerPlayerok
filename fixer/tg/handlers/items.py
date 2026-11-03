@@ -8,6 +8,9 @@
 3. Карточка лота: цена, статус, премиум, срок выставления, просмотры и продажи, комментарий,
    автовыставление, автовыдача. Действия:
 
+   * 📦 Автовыдача — экран автовыдачи этого лота (см. autodelivery.py): там лот
+     привязывается к складу и отвязывается;
+
    * 🔁 Автовыставление — тот же переключатель, что «Оставлять в продаже» на сайте:
      после продажи лот остаётся на витрине (Playerok сам делает проданную копию);
    * 💬 Комментарий / 💰 Цена — правка на Playerok (после правки комментария лот ненадолго
@@ -37,6 +40,7 @@ from loguru import logger
 from playerokapi.common.enums import ItemStatuses
 from playerokapi.common.exceptions import RequestPlayerokError
 
+from ... import stocks
 from ...sales_stats import _parse_dt, seller_tz
 from ...storefront import (INACTIVE_STATUSES, STATUS_EMOJI, ItemsCache, fetch_items, group_by_section,
                            section_of, status_name)
@@ -216,6 +220,7 @@ def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", no
         actions.append(InlineKeyboardButton(text=l10n("it_btn_publish"), callback_data=f"it:pub:{item.id}"))
     if actions:
         builder.row(*actions)
+    builder.row(InlineKeyboardButton(text=l10n("it_btn_autodelivery"), callback_data=f"adl:{item.id}"))
     if getattr(item, "slug", None):
         builder.row(InlineKeyboardButton(text=l10n("it_btn_site"), url=f"https://playerok.com/products/{item.slug}"))
     builder.row(*nav_row(l10n, back))
@@ -250,13 +255,14 @@ async def _offline(query: CallbackQuery, fixer) -> bool:
 
 
 def _autodelivery_state(fixer, item) -> str:
+    from .autodelivery import binding_for
+
     l10n = fixer.l10n
-    lot = fixer.autodelivery_config.lots.get(item.name or "")
-    if lot is None:
+    found = binding_for(fixer, item)
+    if found is None:
         return l10n("it_off")
-    manager = getattr(fixer, "autodelivery_manager", None)
-    stock = manager.get_stock_size(item.name) if manager is not None else "?"
-    return l10n("it_autodelivery_on", stock=stock)
+    stock = found[1].stock
+    return l10n("it_autodelivery_on", name=html.escape(stock), left=stocks.left_text(fixer, stock))
 
 
 def _back_for(item) -> str:
@@ -336,6 +342,7 @@ async def cb_sections(query: CallbackQuery, fixer) -> None:
         await query.answer()
     try:
         items = await asyncio.to_thread(cache.get, fixer.account)
+        stocks.refresh(fixer, items)
     except Exception as exc:
         logger.exception("[items] Не удалось загрузить лоты")
         await safe_edit(query.message, fixer.l10n("it_load_failed", error=html.escape(str(exc)[:200])),

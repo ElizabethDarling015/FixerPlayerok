@@ -5,7 +5,8 @@
 
 - `configs/main.toml` — главный: cookies Playerok, Telegram-бот, переключатели модулей, интервалы.
 - `configs/autoresponse.toml` — команды автоответчика (`[commands]`: команда = текст ответа).
-- `configs/autodelivery.toml` — лоты авто-выдачи (`[lots."Название лота"]`: склад, восстановление).
+- `configs/autodelivery.toml` — автовыдача: склады (`[stocks."Название"]`) и лоты, привязанные к ним
+  (`[lots."<ID лота>"]`).
 - `configs/blacklist.toml` — чёрный список покупателей (`usernames = [...]`).
 
 Ошибки валидации переводятся в человекочитаемый русский текст (`format_validation_error`).
@@ -16,7 +17,7 @@ import os
 import tomllib
 from typing import TypeVar
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict, TomlConfigSettingsSource
 
 from .toml_utils import write_toml
@@ -270,19 +271,92 @@ class AutoResponseConfig(BaseModel):
         return value
 
 
-class AutoDeliveryLot(BaseModel):
-    """Один лот авто-выдачи (`[lots."Название"]` в autodelivery.toml)."""
+class AutoDeliveryStock(BaseModel):
+    """Склад автовыдачи (`[stocks."Название"]` в autodelivery.toml): файл с позициями товара.
 
-    stock_file: str = Field(min_length=1)
-    #: Снять лот с продажи на Playerok, когда склад закончился (иначе с «Оставлять в продаже»
-    #: лот продолжит продаваться без товара).
+    К одному складу можно привязать несколько лотов (например, разные креативы одного товара):
+    каждая продажа с любого из них забирает следующую позицию.
+    """
+
+    file: str = Field(min_length=1)
+    #: Бесконечный склад: одна позиция выдаётся каждому покупателю и не убывает.
+    infinite: bool = False
+    #: Снять с продажи лоты этого склада, когда он опустел (иначе с «Оставлять в продаже»
+    #: их продолжат покупать без товара).
     deactivate_when_empty: bool = False
 
 
-class AutoDeliveryConfig(BaseModel):
-    """Конфиг авто-выдачи: `[lots]` — таблица `Название лота -> параметры`."""
+class AutoDeliveryLot(BaseModel):
+    """Лот, привязанный к складу (`[lots."<ID лота>"]` в autodelivery.toml).
 
+    Проданная копия лота у Playerok получает новый ID, но сохраняет дату создания и картинку
+    исходного лота — по ним бот и узнаёт, с какого лота продажа (название можно менять).
+    """
+
+    stock: str = Field(min_length=1)
+    #: Название лота (последнее известное) — для экранов и запасного сравнения.
+    name: str = ""
+    #: ID лота на витрине. Пусто у записей старого формата (привязка только по названию) —
+    #: бот дополнит их сам, когда увидит лот на витрине.
+    item_id: str = ""
+    #: Дата создания лота (ISO-строка Playerok).
+    created_at: str = ""
+    #: ID картинки лота.
+    image_id: str = ""
+
+
+class AutoDeliveryConfig(BaseModel):
+    """Конфиг автовыдачи: склады и лоты, привязанные к ним.
+
+    Ключ в `lots` — ID лота на витрине, у записей старого формата — его название.
+    """
+
+    stocks: dict[str, AutoDeliveryStock] = Field(default_factory=dict)
     lots: dict[str, AutoDeliveryLot] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy(cls, data):
+        """Старый формат: `[lots."Название"] stock_file = …` — у каждого лота свой склад."""
+        if not isinstance(data, dict):
+            return data
+        lots = data.get("lots")
+        if not isinstance(lots, dict) or not any(
+                isinstance(lot, dict) and "stock_file" in lot for lot in lots.values()):
+            return data
+        stocks = dict(data.get("stocks") or {})
+        new_lots = {}
+        for name, lot in lots.items():
+            if not isinstance(lot, dict) or "stock_file" not in lot:
+                new_lots[name] = lot
+                continue
+            stock_name = name
+            stocks.setdefault(stock_name, {
+                "file": lot["stock_file"],
+                "deactivate_when_empty": bool(lot.get("deactivate_when_empty", False)),
+            })
+            new_lots[name] = {"stock": stock_name, "name": name}
+        return {**data, "stocks": stocks, "lots": new_lots}
+
+    @model_validator(mode="after")
+    def _lots_point_to_stocks(self):
+        for key, lot in self.lots.items():
+            if lot.stock not in self.stocks:
+                raise ValueError(f"лот {lot.name or key!r} ссылается на несуществующий склад {lot.stock!r}")
+        return self
+
+    def lots_of(self, stock: str) -> list[tuple[str, AutoDeliveryLot]]:
+        """Лоты, привязанные к складу: [(ключ, лот)] по названию."""
+        found = [(key, lot) for key, lot in self.lots.items() if lot.stock == stock]
+        return sorted(found, key=lambda pair: (pair[1].name or pair[0]).lower())
+
+    def lot_by_item_id(self, item_id: str | None) -> tuple[str, AutoDeliveryLot] | None:
+        if not item_id:
+            return None
+        for key, lot in self.lots.items():
+            if key == item_id or lot.item_id == item_id:
+                return key, lot
+        return None
 
 
 class BlacklistConfig(BaseModel):

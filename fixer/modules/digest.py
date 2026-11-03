@@ -16,6 +16,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from loguru import logger
 
 from ..sales_stats import SalesHistory, fmt_rub, seller_tz, sum_totals, totals_by_day
+from .. import stocks
 from .base import BaseModule
 
 
@@ -65,11 +66,8 @@ class DigestModule(BaseModule):
         profile = getattr(account, "profile", None)
         balance = profile.balance.format_balance(detailed=True) if profile is not None and profile.balance is not None else "?"
 
-        manager = self.fixer.autodelivery_manager
-        stock_lines = []
-        if manager is not None:
-            for name in sorted(manager.stock_paths):
-                stock_lines.append(l10n("digest_stock_line", name=name, stock=manager.get_stock_size(name)))
+        stock_lines = [l10n("digest_stock_line", name=name, stock=stocks.left_text(self.fixer, name))
+                       for name in sorted(self.fixer.autodelivery_config.stocks, key=str.lower)]
         stocks = l10n("digest_stocks_block", stocks="\n".join(stock_lines)) if stock_lines else ""
 
         return l10n(

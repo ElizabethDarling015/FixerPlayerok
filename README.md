@@ -144,7 +144,7 @@ journalctl -u FixerPlayerok -f          # логи
 |---|---|
 | `configs/main.toml` | cookies, токен Telegram-бота, админы, модули |
 | `configs/autoresponse.toml` | шаблоны ответов (`!!команда` в живом диалоге) |
-| `configs/autodelivery.toml` | лоты автовыдачи |
+| `configs/autodelivery.toml` | склады автовыдачи и привязанные к ним лоты |
 | `configs/blacklist.toml` | чёрный список |
 | `storage/` | склады, базы, журнал выдач, прокси |
 | `storage/logs/fixer.log` | лог бота |

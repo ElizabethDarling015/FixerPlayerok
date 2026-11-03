@@ -42,7 +42,7 @@ STRINGS = {
     "it_card_no_comment": "💬 No comment",
     "it_card_keep": "🔁 Auto-relist: {state}",
     "it_card_autodelivery": "📦 Auto-delivery: {state}",
-    "it_autodelivery_on": "on, {stock} in stock",
+    "it_autodelivery_on": "on · stock \"{name}\" · {left}",
     "it_on": "on",
     "it_off": "off",
     "it_premium": "🚀 Premium",
@@ -403,35 +403,106 @@ STRINGS = {
     "st_total_week": '7 days: <b>{count}</b> pcs · <b>{gross}</b> (net {net})',
     "st_total_month": '30 days: <b>{count}</b> pcs · <b>{gross}</b> (net {net})',
 
-    # --- Auto-delivery ---
-    "ad_title": "📦 <b>Auto-delivery</b>\n\nLots and stock:",
-    "ad_no_lots": "No lots configured yet.",
-    "ad_lot_line": "• {name} — <b>{stock}</b> pcs.",
-    "ad_btn_add_lot": "➕ Add lot",
-    "ad_lot_title": (
-        "📦 Lot <b>{name}</b>\n"
-        "Stock file: <code>{stock_file}</code>\n"
-        "In stock: <b>{stock}</b> pcs.\n"
-        "Take off sale when stock is empty: {deactivate}"
+    # --- Auto-delivery: stocks and lots ---
+    "ad_title": "📦 <b>Auto-delivery</b>",
+    "ad_module_off": "🔴 The auto-delivery module is off — nothing is delivered («Global toggles»).",
+    "ad_no_stocks": "No stocks yet. Create a stock, then link items to it: «🛍 Items» → item → «📦 Auto-delivery».",
+    "ad_stock_line": "• <b>{name}</b> — {left} · items: {lots}",
+    "ad_hint": "Link an item: «🛍 Items» → item → «📦 Auto-delivery».",
+    "ad_left": "{count} pcs.",
+    "ad_btn_new_stock": "➕ New stock",
+    "ad_stock_title": (
+        "📦 <b>Stock \"{name}\"</b>\n"
+        "Type: {kind}\n"
+        "Left: <b>{left}</b>\n"
+        "Take off sale when empty: {deactivate}"
     ),
-    "ad_btn_view_stock": "👀 View stock",
-    "ad_stock_view_title": "📦 <b>Stock \"{name}\"</b> — items: <b>{total}</b>",
-    "ad_stock_view_empty": "The stock is empty.",
-    "ad_stock_more": "… and {count} more items",
-    "ad_btn_add_stock": "➕ Add stock",
-    "ad_btn_toggle_deactivate": "🛑 Off sale when empty: {state}",
-    "ad_btn_delete_lot": "🗑 Delete lot",
-    "ad_enter_lot_name": "Send the <b>exact lot name</b> (as on Playerok):",
-    "ad_enter_stock_file": "Send the stock file path (e.g. <code>storage/stock/my_lot.txt</code>) or \"-\" to create one automatically:",
-    "ad_lot_added": "✅ Lot \"{name}\" added. Stock file: <code>{stock_file}</code>",
-    "ad_lot_deleted": "🗑 Lot \"{name}\" removed from auto-delivery (the stock file is kept).",
-    "ad_send_stock_items": (
-        "Send the goods: as text or as a <code>.txt</code> file.\n"
-        "One line — one item. For multi-line items (login+password+instructions) "
-        "separate them with a <code>---</code> line."
+    "ad_kind_normal": "regular",
+    "ad_kind_infinite": "♾ infinite — one entry for every buyer",
+    "ad_stock_lots": "Items ({count}):",
+    "ad_stock_no_lots": "No items yet: «🛍 Items» → item → «📦 Auto-delivery».",
+    "ad_lot_line": "• {mark}{name}",
+    "ad_infinite_many": "⚠️ Entries in stock: {count} — only the first one will be delivered.",
+    "ad_btn_view": "👀 View stock",
+    "ad_btn_refill": "➕ Refill",
+    "ad_btn_set_item": "✏️ Set entry",
+    "ad_btn_infinite": "♾ Infinite: {state}",
+    "ad_btn_deactivate": "🛑 Take off sale when empty: {state}",
+    "ad_btn_delete_stock": "🗑 Delete stock",
+    "ad_delete_confirm": (
+        "🗑 Delete stock \"{name}\"?\n"
+        "Items to unlink: {lots}. The stock file stays on disk: <code>{file}</code>"
     ),
-    "ad_stock_added": "✅ Items added: <b>{count}</b>. Now in stock: <b>{stock}</b>.",
-    "ad_lot_missing": "Lot not found (config may have changed). Re-open the section.",
+    "ad_btn_delete_yes": "✅ Delete",
+    "ad_stock_deleted": "🗑 Stock \"{name}\" deleted.",
+    "ad_stock_missing": "Stock not found (config may have changed). Re-open the section.",
+    "ad_enter_stock_name": (
+        "➕ <b>New stock</b>\n\n"
+        "Send a stock name, e.g. \"Gemini 18 months\". Only you see it."
+    ),
+    "ad_btn_name_as_lot": "📝 Name it after the item",
+    "ad_bad_stock_name": "Send a text name, up to 60 characters.",
+    "ad_stock_exists": "Stock \"{name}\" already exists — pick another name.",
+    "ad_stock_created": "✅ Stock \"{name}\" created.",
+    "ad_send_items": (
+        "➕ <b>Refill stock \"{name}\"</b>\n\n"
+        "Send entries as text or a <code>.txt</code> file.\n"
+        "One line — one entry. Separate multi-line entries (login+password+instructions) "
+        "with a <code>---</code> line."
+    ),
+    "ad_send_infinite": (
+        "✏️ <b>Entry of stock \"{name}\"</b>\n\n"
+        "Send the text every buyer will get (multi-line is fine). It replaces the current entry."
+    ),
+    "ad_items_added": "✅ Entries added: <b>{count}</b>. Now in stock: <b>{left}</b>",
+    "ad_item_set": "✅ Entry saved.",
+    "ad_no_items": "The message has no entries.",
+    "ad_bad_file": "A .txt text file is needed.",
+    "ad_view_title": "👀 <b>Stock \"{name}\"</b> — entries: <b>{total}</b>",
+    "ad_view_empty": "The stock is empty.",
+    "ad_btn_delete_items": "🗑 Delete entry",
+    "ad_delete_prompt": "🗑 Send the number of the entry to delete, e.g. <code>4</code>. One at a time.",
+    "ad_item_deleted": "🗑 Entry {number} deleted: <code>{value}</code>",
+    "ad_bad_number": "Send an entry number from 1 to {total}.",
+    "ad_item_gone": "Entry {number} is no longer in stock (delivered or deleted) — the list is refreshed.",
+    "ad_btn_done": "✅ Done",
+    "ad_lot_title": "📦 <b>Item auto-delivery</b>\n🎁 {name}",
+    "ad_lot_on": "Status: 🟢 on — stock \"{stock}\" ({left})",
+    "ad_lot_off": "Status: 🔴 off",
+    "ad_warn_module": "⚠️ The auto-delivery module is off — nothing is delivered («Global toggles»).",
+    "ad_warn_status": "⚠️ The item is not on sale now: {status}.",
+    "ad_warn_comment": (
+        "⚠️ The item has a «Comment» — Playerok shows it to the buyer even without the bot. "
+        "If it holds the same goods, the buyer gets them twice."
+    ),
+    "ad_btn_enable": "🟢 Turn on",
+    "ad_btn_disable": "🔴 Turn off",
+    "ad_btn_change_stock": "🔁 Change stock",
+    "ad_btn_open_stock": "📦 Stock \"{stock}\"",
+    "ad_choose_stock": "Pick a stock for the item or create a new one:",
+    "ad_lot_enabled": "✅ Auto-delivery on: stock \"{stock}\".",
+    "ad_lot_disabled": "🔴 Auto-delivery off (the stock and its entries are kept).",
+    "ad_lot_not_found": "Item not found on Playerok.",
+    "ad_legacy_title": (
+        "📦 <b>Item \"{name}\"</b>\n"
+        "Linked to stock \"{stock}\" by name, not found on the storefront."
+    ),
+    "ad_btn_unbind": "🔗 Unlink",
+    "ad_offline": "⚠️ Playerok is not connected — cannot load the item.",
+    "it_btn_autodelivery": "📦 Auto-delivery",
+    "adn_btn_give": "📦 Deliver from stock",
+    "adn_btn_again": "🔁 Deliver again",
+    "adn_btn_done": "✅ Delivered",
+    "adn_reason_empty": "stock \"{stock}\" is empty",
+    "adn_reason_twin": (
+        "the item looks like one linked to stock \"{stock}\" but is a different card — "
+        "link it: «🛍 Items» → item → «📦 Auto-delivery»"
+    ),
+    "adn_reason_no_chat": "deal chat not found",
+    "adn_reason_network": "no connection to Playerok (<code>{error}</code>)",
+    "adn_reason_failed": "Playerok rejected the message (<code>{error}</code>)",
+    "adn_given": "✅ Delivered manually.",
+    "adn_marked": "✅ Marked: the buyer got the item.",
 
     # --- Auto-response ---
     "ar_title": "💬 <b>Auto-response</b>\n\nCommands:",
@@ -473,7 +544,7 @@ STRINGS = {
         '💳 Balance: <b>{balance}</b>\n'
         '⏱ Uptime: <b>{uptime}</b>{stocks}'
     ),
-    "digest_stock_line": "• {name} — <b>{stock}</b> pcs.",
+    "digest_stock_line": "• {name} — <b>{stock}</b>",
     "digest_unavailable": "The digest module is unavailable.",
 
     # --- Notifications ---
@@ -579,7 +650,32 @@ STRINGS = {
         '\n'
         '📂 <b>Section:</b> {section}\n'
         '🎁 <b>Item:</b> {item}\n'
-        '📊 <b>Left in stock:</b> {stock} pcs.'
+        '📊 <b>Left in stock:</b> {stock}'
+    ),
+    "notif_delivery_failed": (
+        "⚠️ <b>Item not delivered</b>\n\n"
+        "📂 <b>Section:</b> {section}\n"
+        "🎁 <b>Item:</b> {item}\n"
+        "👤 <b>Buyer:</b> {buyer}\n"
+        "❓ <b>Reason:</b> {reason}\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        "The buyer is waiting. «📦 Deliver from stock» sends an entry again."
+    ),
+    "notif_delivery_interrupted": (
+        "⚠️ <b>Delivery interrupted</b>\n\n"
+        "📂 <b>Section:</b> {section}\n"
+        "🎁 <b>Item:</b> {item}\n"
+        "👤 <b>Buyer:</b> {buyer}\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        "The bot restarted mid-delivery: the entry was taken from stock, but it is unknown "
+        "whether it reached the buyer. Check the deal chat.\n"
+        "«🔁 Deliver again» sends a new entry, «✅ Delivered» means the buyer got it."
+    ),
+    "notif_stock_low": (
+        "📉 <b>Stock is running low</b>\n\n"
+        "📦 <b>Stock:</b> {stock}\n"
+        "📊 <b>Left:</b> {left} pcs.\n\n"
+        "Refill the stock before it runs out."
     ),
     "msg_photo_one": '🖼 <i>Photo</i>',
     "msg_photo_many": '🖼 <i>Photos: {count}</i>',
@@ -679,11 +775,11 @@ STRINGS = {
     "notif_stock_empty": (
         '📭 <b>Stock is empty</b>\n'
         '\n'
-        '🎁 <b>Item:</b> {item}\n'
+        '📦 <b>Stock:</b> {stock}\n'
         '\n'
         'Refill the stock so auto-delivery keeps working.'
     ),
-    "notif_stock_empty_paused": "⏸ The item was paused so nobody buys it without stock. Restock and resume it in «🛍 Items».",
+    "notif_stock_empty_paused": "⏸ This stock's items were taken off sale so nobody buys them without goods. Refill the stock and resume them in «🛍 Items».",
     "notif_item_expired": "⌛ <b>Item delisted: listing period ended</b>\n\n📂 <b>Section:</b> {section}\n🎁 <b>Item:</b> {item}\n💰 <b>Price:</b> {price} ₽\n━━━━━━━━━━━━━━━━━━━\nRelist with the button below — I'll show the price first.",
     "nt_item_expired": "Item expired",
     "test_item_expired": "⌛ Item expired",
@@ -773,6 +869,9 @@ STRINGS = {
     "test_deal_confirmed": "🤝 Deal Confirmed",
     "test_new_review": "⭐ New Review",
     "test_delivery_ok": "📦 Successful Delivery",
+    "test_delivery_failed": "⚠️ Not delivered",
+    "test_delivery_interrupted": "⚠️ Delivery interrupted",
+    "test_stock_low": "📉 Low stock",
     "test_error": "🚨 Error",
     "test_payout": "💳 Payout",
     "test_item_expiring": "⏳ Item delisting",

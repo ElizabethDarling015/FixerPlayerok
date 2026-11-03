@@ -1,8 +1,6 @@
 """Тесты билдеров TG-панели Fixer (меню, разделы) — чистые функции без сети."""
 from types import SimpleNamespace
 
-from fixer.settings import AutoDeliveryLot
-from fixer.tg.handlers.autodelivery import build_lot_view, build_lots_list, build_stock_view
 from fixer.tg.handlers.autoresponse import build_commands_list
 from fixer.tg.handlers.common import PAGE_SIZE, paginate, pager_row
 from fixer.tg.handlers.menu import MODULE_NAMES, build_main_menu, build_toggles_menu
@@ -75,62 +73,10 @@ def test_pager_row_only_when_needed():
     assert row[1].text == "2/3"
 
 
-def test_lots_list_paginates():
-    fixer = make_fixer()
-    for i in range(PAGE_SIZE + 3):
-        fixer.autodelivery_config.lots[f"Лот {i:02d}"] = AutoDeliveryLot(stock_file=f"{i}.txt")
-    fixer.autodelivery_manager = SimpleNamespace(get_stock_size=lambda name: 1)
-
-    _, markup = build_lots_list(fixer, page=0)
-    callbacks = all_callback_data(markup)
-    assert "ad:lot:0" in callbacks and f"ad:lot:{PAGE_SIZE}" not in callbacks
-    assert "ad:p:1" in callbacks  # стрелка «вперёд»
-
-    _, markup = build_lots_list(fixer, page=1)
-    callbacks = all_callback_data(markup)
-    assert f"ad:lot:{PAGE_SIZE}" in callbacks and "ad:lot:0" not in callbacks
-
-
 def test_module_names_match_settings_fields():
     fixer = make_fixer()
     for name in MODULE_NAMES:
         assert hasattr(fixer.settings.modules, name)
-
-
-def test_lots_list_and_view():
-    fixer = make_fixer()
-    fixer.autodelivery_config.lots["Лот А"] = AutoDeliveryLot(stock_file="a.txt", restore=True)
-    fixer.autodelivery_manager = SimpleNamespace(get_stock_size=lambda name: 7)
-
-    text, markup = build_lots_list(fixer)
-    assert "Лот А" in text and "7" in text
-    assert "ad:lot:0" in all_callback_data(markup)
-
-    view = build_lot_view(fixer, 0)
-    assert view is not None
-    view_text, view_markup = view
-    assert "a.txt" in view_text
-    callbacks = all_callback_data(view_markup)
-    assert "ad:stock:0" in callbacks and "ad:del:0" in callbacks
-    assert "ad:view:0" in callbacks  # просмотр склада
-    assert "ad:p:0" in callbacks and "menu" in callbacks  # «Назад» + «Главное меню»
-
-    assert build_lot_view(fixer, 99) is None  # несуществующий индекс
-
-
-def test_stock_view_shows_items(tmp_path):
-    fixer = make_fixer()
-    stock_file = tmp_path / "stock.txt"
-    stock_file.write_text("key-1\nkey-2\nkey-3\n", encoding="utf-8")
-    fixer.autodelivery_config.lots["Лот А"] = AutoDeliveryLot(stock_file=str(stock_file))
-
-    view = build_stock_view(fixer, 0)
-    assert view is not None
-    text, markup = view
-    assert "key-1" in text and "key-3" in text
-    assert "ad:lot:0" in all_callback_data(markup)  # назад в карточку лота
-
-    assert build_stock_view(fixer, 99) is None
 
 
 def test_commands_list():

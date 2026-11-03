@@ -27,6 +27,7 @@ from playerokapi.common.exceptions import RequestSendingError
 from playerokapi.plugins import PluginManager
 from playerokapi.updater.runner import Runner
 
+from . import stocks
 from .localization import L10n
 from .settings import (
     AUTODELIVERY_CONFIG,
@@ -48,15 +49,30 @@ if TYPE_CHECKING:
 
 
 class _ToggleableAutoDelivery(AutoDeliveryManager):
-    """Авто-выдача, уважающая переключатель модуля: при выключенном модуле склад «пуст»."""
+    """Автовыдача Fixer: склады из autodelivery.toml, лот сделки узнаётся по привязке
+    (см. autodelivery_binding.py), при выключенном модуле товар не выдаётся."""
 
     def __init__(self, fixer: "Fixer", **kwargs):
         super().__init__(**kwargs)
         self._fixer = fixer
 
+    def resolve_stock(self, deal) -> str | None:
+        if not self._fixer.settings.modules.autodelivery:
+            return None
+        match = self._fixer.resolve_delivery(deal)
+        if match is None:
+            return None
+        if not match.exact:
+            # Похоже на привязанный лот, но другая карточка — не выдаём, сообщаем.
+            logger.warning("Лот {!r} похож на привязанный к складу {!r}, но это другая карточка — "
+                           "товар не выдан", getattr(getattr(deal, "item", None), "name", None), match.stock)
+            self.note_result(getattr(deal, "id", None), "twin")
+            return None
+        return match.stock if match.stock in self.stock_paths else None
+
     def reserve(self, item_name: str) -> str | None:
         if not self._fixer.settings.modules.autodelivery:
-            logger.info("Авто-выдача выключена — лот {!r} не выдаётся автоматически", item_name)
+            logger.info("Авто-выдача выключена — склад {!r} не выдаётся автоматически", item_name)
             return None
         return super().reserve(item_name)
 
@@ -87,6 +103,12 @@ class Fixer:
 
         self.autoresponse_config = load_autoresponse_config(AUTORESPONSE_CONFIG)
         self.autodelivery_config = load_autodelivery_config(AUTODELIVERY_CONFIG)
+        #: Привязка лота к складу по сделке (deal_id -> Match | None), см. resolve_delivery.
+        self._delivery_matches: dict = {}
+        #: Склады, о которых уже предупредили «осталось мало» (сброс — когда остаток снова > порога).
+        self.stock_low_warned: set[str] = set()
+        #: Прерванные выдачи, о которых уже сообщили в этом запуске.
+        self._interrupted_notified: set[str] = set()
         self.blacklist_config = load_blacklist_config(BLACKLIST_CONFIG)
 
         self.modules: list[BaseModule] = []
@@ -188,12 +210,48 @@ class Fixer:
                 logger.warning("Не удалось сохранить ID покупателя из ЧС: {}", exc)
         return True
 
+    def _build_autodelivery_manager(self) -> "_ToggleableAutoDelivery":
+        manager = _ToggleableAutoDelivery(
+            self,
+            delivery_text_template=self.settings.autodelivery.delivery_text,
+            ledger_path=self.settings.autodelivery.ledger_file,
+        )
+        self.autodelivery_manager = manager
+        self.apply_autodelivery_config()
+        return manager
+
     def apply_autodelivery_config(self) -> None:
         """Синхронизирует склады `AutoDeliveryManager` с текущим `autodelivery_config`."""
-        if self.autodelivery_manager is not None:
-            self.autodelivery_manager.stock_paths = {
-                name: lot.stock_file for name, lot in self.autodelivery_config.lots.items()
-            }
+        stocks.apply(self)
+
+    def save_autodelivery(self) -> None:
+        """Сохраняет autodelivery.toml и применяет его."""
+        stocks.save(self)
+
+    def resolve_delivery(self, deal, fetch: bool = True):
+        """Привязка лота сделки к складу (см. `stocks.resolve_delivery`)."""
+        return stocks.resolve_delivery(self, deal, fetch=fetch)
+
+    async def _notify_interrupted_deliveries(self) -> None:
+        """Выдачи, прерванные в прошлом запуске (журнал «reserved»), — уведомление каждой."""
+        await asyncio.sleep(3)
+        manager = self.autodelivery_manager
+        ledger = getattr(manager, "ledger", None)
+        if ledger is None or self.notifier is None:
+            return
+        try:
+            stuck = await asyncio.to_thread(ledger.deals_in_state, "reserved")
+        except Exception:
+            logger.exception("Не удалось прочитать журнал выдач")
+            return
+        for deal_id, item_name in stuck:
+            if deal_id in self._interrupted_notified:
+                continue
+            self._interrupted_notified.add(deal_id)
+            try:
+                await self.notifier.notify_delivery_interrupted(deal_id, item_name)
+            except Exception:
+                logger.exception("Не удалось уведомить о прерванной выдаче {}", deal_id)
 
     # ------------------------------------------------------------------
     # Выбор прокси
@@ -286,12 +344,7 @@ class Fixer:
             logger.success("Авторизованы как {} (баланс: {})", self.account.username, balance)
 
             if self.autodelivery_manager is None:
-                self.autodelivery_manager = _ToggleableAutoDelivery(
-                    self,
-                    config={name: lot.stock_file for name, lot in self.autodelivery_config.lots.items()},
-                    delivery_text_template=self.settings.autodelivery.delivery_text,
-                    ledger_path=self.settings.autodelivery.ledger_file,
-                )
+                self._build_autodelivery_manager()
 
             self.plugin_manager.attach_to_account(self.account)
             if not self._plugins_loaded:
@@ -313,6 +366,7 @@ class Fixer:
             self._consume_task = self.spawn(self._consume_events())
             self._start_deals_in_work()
             self._start_autoraise()
+            self.spawn(self._notify_interrupted_deliveries())
 
             self._playerok_connected = True
             logger.success("Playerok API подключён")
@@ -408,12 +462,7 @@ class Fixer:
             logger.success("Авторизованы как {} (баланс: {})", self.account.username, balance)
 
             # --- Менеджеры библиотеки ---
-            self.autodelivery_manager = _ToggleableAutoDelivery(
-                self,
-                config={name: lot.stock_file for name, lot in self.autodelivery_config.lots.items()},
-                delivery_text_template=self.settings.autodelivery.delivery_text,
-                ledger_path=self.settings.autodelivery.ledger_file,
-            )
+            self._build_autodelivery_manager()
 
             # --- Плагины ---
             self.plugin_manager.attach_to_account(self.account)
@@ -535,6 +584,7 @@ class Fixer:
                     logger.exception("=== КРИТИЧЕСКАЯ ОШИБКА при отправке уведомления: {} ===", exc)
             else:
                 logger.error("=== self.notifier равен None! Бот не может отправить уведомление ===")
+            self.spawn(self._notify_interrupted_deliveries())
 
         await self._stop_event.wait()
         await self._shutdown()
