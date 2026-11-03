@@ -427,7 +427,7 @@ STRINGS = {
     "ad_btn_refill": "➕ Пополнить",
     "ad_btn_set_item": "✏️ Задать позицию",
     "ad_btn_infinite": "♾ Бесконечный: {state}",
-    "ad_btn_deactivate": "🛑 Снимать с продажи при пустом складе: {state}",
+    "ad_btn_deactivate": "🛑 Автоснятие: {state}",
     "ad_btn_delete_stock": "🗑 Удалить склад",
     "ad_delete_confirm": (
         "🗑 Удалить склад «{name}»?\n"

@@ -427,7 +427,7 @@ STRINGS = {
     "ad_btn_refill": "➕ Refill",
     "ad_btn_set_item": "✏️ Set entry",
     "ad_btn_infinite": "♾ Infinite: {state}",
-    "ad_btn_deactivate": "🛑 Take off sale when empty: {state}",
+    "ad_btn_deactivate": "🛑 Auto-pause: {state}",
     "ad_btn_delete_stock": "🗑 Delete stock",
     "ad_delete_confirm": (
         "🗑 Delete stock \"{name}\"?\n"

@@ -174,8 +174,8 @@ def build_stock_view(fixer, name: str, notice: str | None = None) -> tuple[str, 
     builder.row(InlineKeyboardButton(text=l10n("ad_btn_view"), callback_data=f"ad:v:{index}:0"),
                 InlineKeyboardButton(text=l10n(fill_key), callback_data=f"ad:add:{index}"))
     builder.row(InlineKeyboardButton(text=l10n("ad_btn_infinite", state=on_off(l10n, conf.infinite)),
-                                     callback_data=f"ad:inf:{index}"))
-    builder.row(InlineKeyboardButton(text=l10n("ad_btn_deactivate", state=on_off(l10n, conf.deactivate_when_empty)),
+                                     callback_data=f"ad:inf:{index}"),
+                InlineKeyboardButton(text=l10n("ad_btn_deactivate", state=on_off(l10n, conf.deactivate_when_empty)),
                                      callback_data=f"ad:dea:{index}"))
     for lot_index, (key, lot) in enumerate(lots[:20]):
         label = "🎁 " + _short(lot.name or key, BUTTON_LIMIT)
