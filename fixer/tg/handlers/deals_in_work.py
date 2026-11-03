@@ -24,10 +24,11 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from loguru import logger
 
 from playerokapi.autodelivery import AutoDeliveryManager
+from playerokapi.common.enums import ItemDealStatuses
 
 from ... import stocks
 from ...sales_stats import seller_tz
-from .common import nav_row, paginate, pager_row, safe_edit
+from .common import nav_row, paginate, pager_row, safe_edit, with_error
 from .deal_actions import _confirm_with_retry, _is_not_found
 from .last_deals import SEPARATOR, _dates_for, _sections_for, format_deal_date
 
@@ -107,20 +108,23 @@ def build_list(l10n, deals: list, page: int, sections: dict | None = None,
 
 
 def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: str | None,
-               sent: bool, give_state: str, done: bool = False) -> tuple[str, object]:
+               sent: bool, give_state: str, done: bool = False, refunded: bool = False) -> tuple[str, object]:
     """Карточка сделки.
 
     `give_state` — состояние кнопки «Выдать со склада»: ``ready`` / ``none`` (склада нет) /
     ``empty`` (склад пуст) / ``given`` (уже выдано). `done` — выдача только что подтверждена,
-    сделки в работе больше нет: остаётся только навигация.
+    сделки в работе больше нет: остаётся только навигация. `refunded` — только что оформлен
+    возврат (тоже только навигация).
     """
+    done = done or refunded
     problem = bool(getattr(deal, "has_problem", False))
     state = ""
     if problem:
         state += "\n" + l10n("dw_card_problem")
     if sent and problem and not done:
         state += "\n" + l10n("dw_card_sent")
-    text = l10n("dw_card_done_title" if done else "dw_card_title") + "\n" + SEPARATOR + "\n" + l10n(
+    title = "dw_card_refunded_title" if refunded else ("dw_card_done_title" if done else "dw_card_title")
+    text = l10n(title) + "\n" + SEPARATOR + "\n" + l10n(
         "dw_card",
         item=html.escape(_item_name(deal)),
         section=html.escape(section or "?"),
@@ -134,9 +138,10 @@ def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: st
     if not done:
         confirm = (InlineKeyboardButton(text=l10n("dw_btn_confirmed"), callback_data=f"dw:sent:{deal.id}")
                    if sent else
-                   InlineKeyboardButton(text=l10n("deal_btn_confirm"), callback_data=f"dw:ok:{deal.id}"))
+                   InlineKeyboardButton(text=l10n("dw_btn_confirm"), callback_data=f"dw:ok:{deal.id}"))
         give_text = l10n("dw_btn_given") if give_state == "given" else l10n("dw_btn_give")
-        builder.row(confirm, InlineKeyboardButton(text=give_text, callback_data=f"dw:give:{deal.id}"))
+        builder.row(confirm, InlineKeyboardButton(text=give_text, callback_data=f"dw:give:{deal.id}"),
+                    InlineKeyboardButton(text=l10n("dw_btn_refund"), callback_data=f"dw:rb:{deal.id}"))
     builder.row(*nav_row(l10n, "dw:back"))
     return text, builder.as_markup()
 
@@ -235,7 +240,7 @@ async def show_list(query: CallbackQuery, fixer, page: int) -> None:
     await safe_edit(query.message, text, markup)
 
 
-async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False) -> None:
+async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False, refunded: bool = False) -> None:
     tracker = fixer.deals_in_work
     with suppress(Exception):
         await asyncio.to_thread(stocks.resolve_delivery, fixer, deal, True)
@@ -247,7 +252,8 @@ async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False) ->
         with suppress(Exception):
             chat_id = await notifier._resolve_deal_chat_id(deal)
     text, markup = build_card(fixer.l10n, deal, section=section, date=date, chat_id=chat_id,
-                              sent=tracker.is_sent(deal.id), give_state=give_state(fixer, deal), done=done)
+                              sent=tracker.is_sent(deal.id), give_state=give_state(fixer, deal), done=done,
+                              refunded=refunded)
     await safe_edit(query.message, text, markup)
 
 
@@ -350,3 +356,56 @@ async def cb_give(query: CallbackQuery, fixer) -> None:
         return
     await _answer(query, l10n("dw_give_" + result), alert=True)
     await show_card(query, fixer, deal)
+
+
+# ----------------------------------------------------------------------
+# Возврат
+# ----------------------------------------------------------------------
+
+def build_refund_confirm(l10n, deal, error: str | None = None) -> tuple[str, object]:
+    """Экран «Вернуть деньги покупателю?»: возврат необратим — только по отдельному «✅ Вернуть»."""
+    text = l10n("dw_refund_confirm", item=html.escape(_item_name(deal)), buyer=html.escape(_buyer(deal)),
+                price=html.escape(_price(deal)))
+    if error:
+        text = with_error(error, text)
+    builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(text=l10n("dw_btn_refund_yes"), callback_data=f"dw:rbok:{deal.id}"),
+                InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"dw:o:{deal.id}"))
+    return text, builder.as_markup()
+
+
+@router.callback_query(F.data.startswith("dw:rb:"))
+async def cb_refund(query: CallbackQuery, fixer) -> None:
+    deal = fixer.deals_in_work.get(query.data.split(":", 2)[2])
+    if deal is None:
+        await _answer(query, fixer.l10n("dw_gone"), alert=True)
+        await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
+        return
+    await _answer(query)
+    await safe_edit(query.message, *build_refund_confirm(fixer.l10n, deal))
+
+
+@router.callback_query(F.data.startswith("dw:rbok:"))
+async def cb_refund_ok(query: CallbackQuery, fixer) -> None:
+    l10n = fixer.l10n
+    tracker = fixer.deals_in_work
+    deal_id = query.data.split(":", 2)[2]
+    deal = tracker.get(deal_id)
+    if deal is None:
+        await _answer(query, l10n("dw_gone"), alert=True)
+        await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
+        return
+    if _offline(fixer):
+        await _answer(query, l10n("deal_confirm_offline"), alert=True)
+        return
+    await _answer(query)
+    try:
+        await asyncio.to_thread(fixer.account.update_deal, deal_id, ItemDealStatuses.ROLLED_BACK)
+    except Exception as exc:
+        logger.warning("[в работе] Возврат по сделке {} не оформлен: {}", deal_id, exc)
+        reason = html.escape((str(exc).strip() or type(exc).__name__)[:200])
+        await safe_edit(query.message, *build_refund_confirm(l10n, deal, l10n("dw_refund_failed", error=reason)))
+        return
+    logger.info("[в работе] Возврат по сделке {} оформлен из бота", deal_id)
+    tracker.mark_rolled_back(deal_id)
+    await show_card(query, fixer, deal, refunded=True)

@@ -162,12 +162,14 @@ def test_card_rows():
                                  sent=False, give_state="none")
     assert "\n\n━" not in text and "🆔 <code>chat-1</code>" in text
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
-    assert rows == [["dw:ok:d1", "dw:give:d1"], ["dw:back", "menu"]]
+    assert rows == [["dw:ok:d1", "dw:give:d1", "dw:rb:d1"], ["dw:back", "menu"]]
+    assert [b.text for b in markup.inline_keyboard[0]] == ["✅ Подтвердить", "📦 Выдать", "↩️ Возврат"]
     # Спор после подтверждения: вместо «Подтвердить» — заглушка.
     _, markup = dw.build_card(l10n, deal(1, status="SENT", problem=True), section="S", date="D",
                               chat_id="c", sent=True, give_state="given")
     assert markup.inline_keyboard[0][0].callback_data == "dw:sent:d1"
-    assert markup.inline_keyboard[0][1].text == "📦 Товар выдан"
+    assert markup.inline_keyboard[0][1].text == "📦 Выдано"
+    assert markup.inline_keyboard[0][0].text == "✅ Подтверждено"
     # Только что подтверждено — остаётся навигация.
     text, markup = dw.build_card(l10n, deal(1), section="S", date="D", chat_id="c", sent=True,
                                  give_state="none", done=True)
@@ -293,3 +295,38 @@ def test_gone_deal_shows_list(fixer):
     asyncio.run(dw.cb_open(query, fixer))
     assert query.answers[0] == ("Этой сделки уже нет в работе.", True)
     assert query.message.edits and "Сделки в работе: 0" in query.message.edits[-1][0]
+
+
+def test_refund_asks_first_then_rolls_back(fixer):
+    calls = []
+    fixer.account.update_deal = lambda deal_id, status: calls.append((deal_id, status.name))
+    fixer.deals_in_work.observe(deal(1))
+    query = FakeQuery("dw:rb:d1")
+    asyncio.run(dw.cb_refund(query, fixer))
+    text, markup = query.message.edits[-1]
+    assert calls == [] and "Вернуть деньги покупателю?" in text and "101 ₽" in text and "\n\n━" not in text
+    assert [b.callback_data for b in markup.inline_keyboard[0]] == ["dw:rbok:d1", "dw:o:d1"]
+
+    query = FakeQuery("dw:rbok:d1")
+    asyncio.run(dw.cb_refund_ok(query, fixer))
+    assert calls == [("d1", "ROLLED_BACK")]
+    assert fixer.deals_in_work.count == 0
+    text, markup = query.message.edits[-1]
+    assert text.startswith("↩️ <b>Деньги возвращены</b>")
+    assert [[b.callback_data for b in row] for row in markup.inline_keyboard] == [["dw:back", "menu"]]
+    # Playerok ещё отдаёт старый PAID — сделка не возвращается в раздел.
+    fixer.deals_in_work.observe(deal(1))
+    assert fixer.deals_in_work.count == 0
+
+
+def test_refund_refused_shows_error_in_same_message(fixer):
+    def refuse(deal_id, status):
+        raise RuntimeError("FORBIDDEN")
+
+    fixer.account.update_deal = refuse
+    fixer.deals_in_work.observe(deal(1))
+    query = FakeQuery("dw:rbok:d1")
+    asyncio.run(dw.cb_refund_ok(query, fixer))
+    text, markup = query.message.edits[-1]
+    assert text.startswith("⚠️ Playerok не оформил возврат: FORBIDDEN")
+    assert fixer.deals_in_work.count == 1

@@ -153,6 +153,15 @@ class DealsInWork:
         logger.info("[в работе] − сделка {} (выдача подтверждена в боте)", deal_id)
         self._save_order()
 
+    def mark_rolled_back(self, deal_id: str) -> None:
+        """Вы оформили возврат из бота: сделка закончена и уходит из раздела (даже со спором)."""
+        self._local_status[deal_id] = "ROLLED_BACK"
+        with self._lock:
+            if self._deals.pop(deal_id, None) is None:
+                return
+        logger.info("[в работе] − сделка {} (возврат оформлен в боте)", deal_id)
+        self._save_order()
+
     def on_event(self, event) -> None:
         """Событие Runner → обновление раздела (быстро, без запросов к Playerok)."""
         event_type = getattr(event, "type", None)

@@ -222,9 +222,23 @@ STRINGS = {
     ),
     "dw_card_problem": '⚠️ <b>Dispute opened</b>',
     "dw_card_sent": '✅ Delivery confirmed, waiting for the dispute to be resolved',
-    "dw_btn_confirmed": '✅ Delivery confirmed',
-    "dw_btn_give": '📦 Deliver from stock',
+    "dw_btn_confirmed": '✅ Confirmed',
+    "dw_btn_give": '📦 Deliver',
     "dw_btn_given": '📦 Delivered',
+    "dw_btn_confirm": '✅ Confirm',
+    "dw_btn_refund": '↩️ Refund',
+    "dw_btn_refund_yes": '✅ Refund',
+    "dw_refund_confirm": (
+        '↩️ <b>Refund the buyer?</b>\n'
+        '━━━━━━━━━━━━━━━━━━━\n'
+        '🎁 <b>Item:</b> {item}\n'
+        '👤 <b>Buyer:</b> {buyer}\n'
+        '💰 <b>Amount:</b> {price}\n'
+        '━━━━━━━━━━━━━━━━━━━\n'
+        'The deal will be cancelled and the money returned to the buyer. This cannot be undone.'
+    ),
+    "dw_card_refunded_title": '↩️ <b>Refunded</b>',
+    "dw_refund_failed": 'Playerok did not process the refund: {error}',
     "dw_gone": 'This deal is no longer in progress.',
     "dw_already_sent": 'Delivery for this deal is already confirmed — waiting for the dispute to be resolved.',
     "dw_give_ok": '📦 The item was sent to the buyer in the deal chat.',
