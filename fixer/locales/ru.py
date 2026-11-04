@@ -697,8 +697,9 @@ STRINGS = {
         '💌 <b>Сообщение от {username}!</b>\n'
         '💬:{text}\n'
         '\n'
-        '🎁 <b>Лот:</b> {item}'
+        '🎁 <b>Лот:</b> {item}{deal}'
     ),
+    "notif_deal_id_line": '\n🆔 <b>ID сделки:</b> <code>{deal_id}</code>',
     "notif_payout": (
         '💳 <b>Выплата с баланса</b>\n'
         '\n'

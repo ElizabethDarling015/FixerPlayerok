@@ -1043,6 +1043,38 @@ class Notifier:
                         buyer = deal.user
         return (getattr(buyer, "username", None) if buyer is not None else None), item
 
+    #: Больше ID сделок в одном уведомлении не показываем.
+    DEAL_IDS_LIMIT = 3
+
+    async def _chat_deal_ids(self, chat, message=None) -> list[str]:
+        """ID сделок чата для уведомления о сообщении (их копируют в «🔎 Найти по ID»).
+
+        Сделка самого сообщения; иначе сделки этого чата, которые сейчас в «⏳ Сделках в работе»;
+        иначе последняя сделка чата (из события или полного чата через кэш)."""
+        ids: list[str] = []
+        own = getattr(getattr(message, "deal", None), "id", None) if message is not None else None
+        if own:
+            ids.append(own)
+        chat_id = getattr(chat, "id", None)
+        tracker = getattr(self.fixer, "deals_in_work", None)
+        if not ids and tracker is not None and chat_id:
+            for deal in tracker.listed():
+                if getattr(getattr(deal, "chat", None), "id", None) == chat_id and deal.id not in ids:
+                    ids.append(deal.id)
+        if not ids:
+            deals = list(getattr(chat, "deals", None) or [])
+            if not deals and chat_id:
+                try:
+                    full = await self._get_chat(chat_id)
+                    deals = list(getattr(full, "deals", None) or [])
+                except Exception as exc:
+                    logger.debug("Не удалось получить сделки чата {}: {}", chat_id, exc)
+            for deal in deals:
+                if getattr(deal, "id", None):
+                    ids.append(deal.id)
+                    break
+        return ids[:self.DEAL_IDS_LIMIT]
+
     @staticmethod
     def _message_text(message) -> str:
         if message.text:
@@ -1150,7 +1182,9 @@ class Notifier:
         images = await self._message_images(message, chat_id)
         if images and not message.text:
             text = l10n("msg_photo_one") if len(images) == 1 else l10n("msg_photo_many", count=len(images))
-        params = dict(username=_esc(username), item=_esc(getattr(item, "name", None) or "?"))
+        deal_ids = await self._chat_deal_ids(chat, message)
+        deal_line = "".join(l10n("notif_deal_id_line", deal_id=_esc(deal_id)) for deal_id in deal_ids)
+        params = dict(username=_esc(username), item=_esc(getattr(item, "name", None) or "?"), deal=deal_line)
         notification = l10n("notif_new_message", text=text, **params)
         fallback = None
         if images:

@@ -708,8 +708,9 @@ STRINGS = {
         '💌 <b>Message from {username}!</b>\n'
         '💬:{text}\n'
         '\n'
-        '🎁 <b>Item:</b> {item}'
+        '🎁 <b>Item:</b> {item}{deal}'
     ),
+    "notif_deal_id_line": '\n🆔 <b>Deal ID:</b> <code>{deal_id}</code>',
     "notif_payout": (
         '💳 <b>Payout</b>\n'
         '\n'

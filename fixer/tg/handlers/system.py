@@ -257,6 +257,7 @@ async def cb_test_user_msg(query: CallbackQuery, fixer) -> None:
         username="loner42",
         item="🌐 WebStorm — Лицензия навсегда | Lifetime [Автовыдача 24/7]",
         text="Здравствуйте! Подскажите, лицензия подойдёт для macOS?",
+        deal=l10n("notif_deal_id_line", deal_id="1f1d6faf-6864-6a00-726e-34195bd780d6"),
     )
     markup = _sample_markup(l10n, "test:user_msg")
     await safe_edit(query.message, text, markup)

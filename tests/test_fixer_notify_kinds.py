@@ -540,3 +540,25 @@ def test_chat_pages_always_six_regular_chats():
     fixer.account.get_chats = get_chats
     page, more = asyncio.run(ch._get_chats_page(fixer, 1, skip))
     assert [c.id for c in page] == [f"pm-{i}" for i in range(6, 12)] and more
+
+
+async def test_buyer_message_shows_deal_id_for_search():
+    """ID сделки в «Сообщении от …» — его копируют в «🔎 Найти по ID» (например, для возврата)."""
+    notifier, fixer, bot = make_notifier()
+    buyer = user("b", "MarketSale")
+    old = SimpleNamespace(id="1f1d0000-0000-0000-0000-000000000001", item=SimpleNamespace(name="Gemini"), user=buyer)
+    the_chat = chat("pm-1", users=[buyer], deals=[old])
+    await notifier.on_event(NewMessageEvent(None, the_chat, msg("сделайте возврат", buyer)))
+    text = bot.sent[-1][1]
+    assert text.rstrip().endswith("🆔 <b>ID сделки:</b> <code>1f1d0000-0000-0000-0000-000000000001</code>")
+
+    # Если сделка этого чата в «Сделках в работе» — показывается она.
+    from fixer.deals_in_work import DealsInWork
+    fixer.deals_in_work = DealsInWork(order_file=None)
+    active = SimpleNamespace(id="1f1d6faf-6864-6a00-726e-34195bd780d6", raw_status=SimpleNamespace(name="PAID"),
+                             has_problem=False, direction=None, chat=SimpleNamespace(id="pm-1"),
+                             item=SimpleNamespace(name="Gemini"), user=buyer)
+    fixer.deals_in_work.observe(active)
+    await notifier.on_event(NewMessageEvent(None, the_chat, msg("ну что?", buyer)))
+    text = bot.sent[-1][1]
+    assert "<code>1f1d6faf-6864-6a00-726e-34195bd780d6</code>" in text and "000000000001" not in text
