@@ -132,7 +132,6 @@ def run_first_setup() -> MainSettings:
     modules = {
         "autodelivery": Confirm.ask("Авто-выдача товаров?", default=True),
         "autoraise": Confirm.ask("Автоподнятие лотов (тратит баланс!)?", default=False),
-        "online": Confirm.ask("Вечный онлайн?", default=True),
         "digest": Confirm.ask("Ежедневная сводка в Telegram?", default=True),
     }
 

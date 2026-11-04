@@ -9,9 +9,10 @@
 * на уведомление «Новая сделка» ставится реакция: ⚡ — лот остался на витрине,
   👎 — лота на витрине нет (нужно выставить заново или он снят из-за пустого склада).
 
-Раз в час бот смотрит срок выставления лотов на витрине: про лот, который снимут меньше чем
-через сутки, — уведомление «⏳ Лот скоро снимут с продажи» с кнопкой «⬆️ Обновить премиум»
-(через экран с ценой), один раз на каждый срок выставления.
+Раз в сутки бот смотрит сроки выставления лотов на витрине и ставит будильник ровно за сутки
+до снятия. Будильник проверяет лот одним запросом (не подняли ли его) и присылает
+«⏳ Лот скоро снимут с продажи» с кнопкой «⬆️ Обновить премиум» (через экран с ценой) —
+один раз на каждый срок выставления.
 
 Раз в несколько часов бот смотрит истёкшие лоты: про каждый новый — уведомление
 с кнопкой «🔄 Выставить заново» (платно, через экран с ценой). При первом запуске уже
@@ -43,9 +44,11 @@ CHECK_DELAY = 15.0
 EXPIRED_INTERVAL = 6 * 3600
 EXPIRED_FIRST_DELAY = 60.0
 EXPIRED_SEEN_FILE = os.path.join(STORAGE_DIR, "expired_seen.json")
-#: Напоминание «снимут через сутки»: за сколько до снятия, как часто проверять, где помнить.
-EXPIRING_WINDOW = 24 * 3600
-EXPIRING_INTERVAL = 3600
+#: Напоминание «снимут через сутки»: за сколько до снятия, как часто смотреть сроки, где помнить.
+#: Сроки смотрятся раз в сутки; на каждый лот, который снимут до следующего просмотра + сутки,
+#: ставится будильник ровно за `EXPIRING_LEAD` до снятия.
+EXPIRING_LEAD = 24 * 3600
+EXPIRING_SCAN_INTERVAL = 24 * 3600
 EXPIRING_FIRST_DELAY = 90.0
 EXPIRING_WARNED_FILE = os.path.join(STORAGE_DIR, "expiring_warned.json")
 
@@ -73,6 +76,8 @@ class ShowcaseModule(BaseModule):
         super().__init__(fixer)
         self.delay = CHECK_DELAY
         self._checked_deals: set[str] = set()
+        #: Лоты с заведённым будильником «снимут через сутки»: id → срок выставления.
+        self._scheduled: dict[str, str] = {}
 
     @property
     def enabled(self) -> bool:  # всегда включён
@@ -206,8 +211,8 @@ class ShowcaseModule(BaseModule):
             try:
                 await self.check_expiring()
             except Exception:
-                logger.exception("[витрина] Проверка лотов, которые скоро снимут, упала")
-            await asyncio.sleep(EXPIRING_INTERVAL)
+                logger.exception("[витрина] Просмотр сроков выставления упал")
+            await asyncio.sleep(EXPIRING_SCAN_INTERVAL)
 
     @staticmethod
     def _load_warned() -> dict[str, str]:
@@ -236,37 +241,80 @@ class ShowcaseModule(BaseModule):
             return l10n("left_hours", hours=hours)
         return l10n("left_hours_minutes", hours=hours, minutes=minutes)
 
+    def _spawn(self, coro) -> None:
+        spawn = getattr(self.fixer, "spawn", None)
+        if spawn is not None:
+            spawn(coro)
+        else:
+            asyncio.ensure_future(coro)
+
     async def check_expiring(self, now: datetime.datetime | None = None) -> list:
-        """Один проход: лоты на витрине, которые снимут меньше чем через сутки, — по
-        уведомлению на каждый (один раз на срок выставления). Возвращает, о каких сообщили."""
+        """Раз в сутки: сроки выставления лотов на витрине. На каждый лот, который снимут
+        до следующего просмотра + сутки, — будильник за сутки до снятия (или сразу, если
+        до снятия уже меньше суток). Возвращает лоты, для которых завели будильник."""
         account = self.fixer.account
         if account is None or not getattr(self.fixer, "playerok_connected", True):
             return []
         now = now or datetime.datetime.now(datetime.timezone.utc)
         items = await asyncio.to_thread(fetch_items, account, [ItemStatuses.APPROVED])
         warned = self._load_warned()
-        # Помним только текущие сроки: лот подняли — срок новый, придёт и новое напоминание.
-        current: dict[str, str] = {}
-        due = []
+        # Старые отметки (срок уже прошёл) не нужны: лот выставят заново — будет новый срок.
+        fresh = {item_id: iso for item_id, iso in warned.items()
+                 if (_parse_dt(iso) or now) > now - datetime.timedelta(days=1)}
+        if fresh != warned:
+            self._save_warned(fresh)
+        planned = []
         for item in items:
             until_iso = getattr(item, "status_expiration_date", None)
             until = _parse_dt(until_iso)
             if until is None or not getattr(item, "id", None):
                 continue
             left = (until - now).total_seconds()
-            if 0 < left <= EXPIRING_WINDOW:
-                current[item.id] = until_iso
-                if warned.get(item.id) != until_iso:
-                    due.append((item, until, left))
-            elif warned.get(item.id) == until_iso:
-                current[item.id] = until_iso
-        self._save_warned(current)
+            if not 0 < left <= EXPIRING_LEAD + EXPIRING_SCAN_INTERVAL:
+                continue
+            if fresh.get(item.id) == until_iso or self._scheduled.get(item.id) == until_iso:
+                continue
+            delay = max(0.0, left - EXPIRING_LEAD)
+            self._scheduled[item.id] = until_iso
+            self._spawn(self._remind_later(item.id, until_iso, delay))
+            planned.append(item)
+            logger.info("[витрина] Лот «{}» снимут через {:.0f} ч — напомню через {:.0f} ч",
+                        item.name, left / 3600, delay / 3600)
+        return planned
+
+    async def _remind_later(self, item_id: str, until_iso: str, delay: float) -> None:
+        await asyncio.sleep(delay)
+        try:
+            await self.remind(item_id, until_iso)
+        except Exception:
+            logger.exception("[витрина] Напоминание о снятии лота {} не отправлено", item_id)
+
+    async def remind(self, item_id: str, until_iso: str, now: datetime.datetime | None = None) -> bool:
+        """Будильник сработал: проверяет лот одним запросом (вдруг его уже подняли или сняли)
+        и присылает «⏳ Лот скоро снимут с продажи». Возвращает, отправлено ли."""
+        self._scheduled.pop(item_id, None)
+        account = self.fixer.account
+        if account is None or not getattr(self.fixer, "playerok_connected", True):
+            return False
+        item = await asyncio.to_thread(account.get_item, item_id)
+        status = getattr(getattr(item, "status", None), "name", None)
+        current_iso = getattr(item, "status_expiration_date", None)
+        if item is None or status != "APPROVED" or current_iso != until_iso:
+            logger.info("[витрина] Лот {} уже поднят или снят — напоминание не нужно", item_id)
+            return False
+        warned = self._load_warned()
+        if warned.get(item_id) == until_iso:
+            return False
+        warned[item_id] = until_iso
+        self._save_warned(warned)
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        until = _parse_dt(until_iso)
+        left = (until - now).total_seconds()
+        if left <= 0:
+            return False
         notifier = self.fixer.notifier
-        tz = seller_tz(self.fixer.settings)
-        for item, until, left in due:
-            logger.info("[витрина] Лот «{}» снимут через {:.0f} ч — напоминаю", item.name, left / 3600)
-            if notifier is not None:
-                with contextlib.suppress(Exception):
-                    await notifier.notify_item_expiring_soon(
-                        item, until.astimezone(tz).strftime("%d.%m.%Y в %H:%M"), self._left_text(left))
-        return [item for item, _, _ in due]
+        if notifier is not None:
+            tz = seller_tz(self.fixer.settings)
+            await notifier.notify_item_expiring_soon(
+                item, until.astimezone(tz).strftime("%d.%m.%Y в %H:%M"), self._left_text(left))
+        return True

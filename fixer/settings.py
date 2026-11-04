@@ -64,12 +64,12 @@ class TelegramSettings(BaseModel):
 class ModulesSettings(BaseModel):
     """Секция `[modules]` — переключатели модулей Fixer.
 
-    Старые ключи `autoresponse` и `autorestore` в main.toml просто игнорируются: шаблоны
-    автоответчика (`!!команда`) работают всегда, автовосстановление удалено."""
+    Старые ключи `autoresponse`, `autorestore` и `online` в main.toml (и секция `[online]`)
+    просто игнорируются: шаблоны автоответчика (`!!команда`) работают всегда,
+    автовосстановление и «вечный онлайн» удалены (онлайн держит опрос Runner)."""
 
     autodelivery: bool = True
     autoraise: bool = False
-    online: bool = True
     digest: bool = True
     night: bool = False
 
@@ -87,7 +87,7 @@ class AutoRaiseSettings(BaseModel):
     mode: str = "position"
     position: int = Field(default=10, ge=1, le=500)
     interval: float = Field(default=60 * 60, gt=0)
-    check_interval: int = Field(default=120, ge=30, le=24 * 3600)
+    check_interval: int = Field(default=240, ge=30, le=24 * 3600)
     cooldown: int = Field(default=600, ge=0, le=7 * 24 * 3600)
     streak: int = Field(default=2, ge=1, le=5)
     day_limit: int = Field(default=0, ge=0)
@@ -119,12 +119,6 @@ class AutoDeliverySettings(BaseModel):
 
     delivery_text: str = "Спасибо за покупку! Вот ваш товар:\n{item}"
     ledger_file: str = os.path.join(STORAGE_DIR, "autodelivery_ledger.sqlite3")
-
-
-class OnlineSettings(BaseModel):
-    """Секция `[online]` — «вечный онлайн»."""
-
-    interval: float = Field(default=300.0, gt=0)
 
 
 class DigestSettings(BaseModel):
@@ -231,7 +225,6 @@ class MainSettings(BaseSettings):
     modules: ModulesSettings = ModulesSettings()
     autoraise: AutoRaiseSettings = AutoRaiseSettings()
     autodelivery: AutoDeliverySettings = AutoDeliverySettings()
-    online: OnlineSettings = OnlineSettings()
     digest: DigestSettings = DigestSettings()
     night: NightSettings = NightSettings()
     notifications: NotificationsSettings = NotificationsSettings()

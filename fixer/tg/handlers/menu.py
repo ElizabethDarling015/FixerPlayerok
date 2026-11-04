@@ -21,10 +21,10 @@ router = Router(name="menu")
 
 #: Порядок модулей в подменю переключателей (имена совпадают с полями `ModulesSettings`).
 #: Порядок кнопок в «Глобальных переключателях» (по две в ряд; «night» — своим рядом с «✏️ Текст»).
-MODULE_NAMES = ("autoraise", "online", "autodelivery", "digest", "night")
-#: Где в «Глобальных переключателях» стоит заглушка (бывший тумблер «Автоответчик»):
-#: после этого модуля — чтобы ряды остались парами.
-PLACEHOLDER_AFTER = "autodelivery"
+MODULE_NAMES = ("autoraise", "autodelivery", "digest", "night")
+#: Где в «Глобальных переключателях» стоят заглушки «⏳ Скоро» (на месте удалённых тумблеров
+#: «Вечный онлайн» и «Автоответчик»): после этих модулей — чтобы ряды остались парами.
+PLACEHOLDERS_AFTER = ("autoraise", "autodelivery")
 
 #: Файл-флаг: каким чатам уже установили reply-клавиатуру (для миграции).
 _KB_STATE_FILE = Path(STORAGE_DIR) / "tg_reply_keyboard.json"
@@ -142,7 +142,7 @@ def build_toggles_menu(fixer) -> tuple[str, object]:
             continue  # своим рядом — вместе с кнопкой текста
         enabled = getattr(fixer.settings.modules, name)
         builder.button(text=f"{on_off(l10n, enabled)} {l10n('module_' + name)}", callback_data=f"mod:{name}")
-        if name == PLACEHOLDER_AFTER:
+        if name in PLACEHOLDERS_AFTER:
             builder.button(text=l10n("gl_placeholder"), callback_data="noop")
     builder.adjust(2)
     builder.row(

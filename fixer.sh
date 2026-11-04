@@ -466,7 +466,6 @@ PYEOF
     echo "${BOLD}  3. Модули (всё переключается позже из TG-панели)${NC}"
     ask_yn "Авто-выдача товаров?" y;                    MOD_AUTODELIVERY="$REPLY"
     ask_yn "Автоподнятие лотов (тратит баланс!)?" n;    MOD_AUTORAISE="$REPLY"
-    ask_yn "Вечный онлайн?" y;                          MOD_ONLINE="$REPLY"
     ask_yn "Ежедневная сводка в Telegram?" y;           MOD_DIGEST="$REPLY"
 
     ask "Язык интерфейса (ru/en)" "ru"
@@ -489,7 +488,6 @@ PYEOF
         echo "[modules]"
         echo "autodelivery = $MOD_AUTODELIVERY"
         echo "autoraise = $MOD_AUTORAISE"
-        echo "online = $MOD_ONLINE"
         echo "digest = $MOD_DIGEST"
     } > configs/main.toml
 

@@ -13,8 +13,8 @@
    снимком с предыдущего опроса, порождая `NewDealEvent`/`DealStatusChangedEvent` (плюс более
    конкретные события — `DealConfirmedEvent`, `DealRolledBackEvent`, `ItemSentEvent`, а также
    `DealHasProblemEvent`/`DealProblemResolvedEvent` — по изменению `ItemDeal.has_problem`). Тем же
-   потоком, тем же интервалом, сравнивает список своих отзывов (`Account.get_my_reviews()`) со
-   снимком с предыдущего опроса, порождая `NewReviewEvent`.
+   потоком, но реже — раз в `REVIEWS_INTERVAL` секунд, — сравнивает список своих отзывов
+   (`Account.get_my_reviews()`) со снимком с предыдущего опроса, порождая `NewReviewEvent`.
 
 `ItemPaidEvent` дедуплицируется по `deal_id` между источниками (WS-маркер и поллинг) и — при наличии
 SQLite-журнала выдач (`AutoDeliveryManager.ledger`) — между перезапусками процесса, так что одна
@@ -53,6 +53,8 @@ _LOG_TEXT_LIMIT = 200
 
 # Максимум страниц за один цикл поллинга — защита от бесконечной пагинации при сбоящем курсоре.
 _MAX_POLL_PAGES = 20
+#: Как часто опрашивать отзывы (новый отзыв не срочный — незачем каждый цикл).
+REVIEWS_INTERVAL = 300.0
 
 # Подписки WS по умолчанию: базовые чаты + seller-полезные item/chatCreated.
 _DEFAULT_WS_SUBSCRIPTIONS = (
@@ -134,6 +136,9 @@ class Runner:
         # пустой первый снимок (нет сделок/отзывов) глотал бы первое настоящее событие.
         self._deals_initialized = False
         self._reviews_initialized = False
+        #: Отзывы опрашиваются реже сделок: раз в `reviews_interval` секунд (первый раз — сразу).
+        self.reviews_interval = REVIEWS_INTERVAL
+        self._reviews_polled_at: float | None = None
         # In-memory дедуп `ItemPaidEvent` по deal_id (плюс SQLite-журнал, если настроен).
         self._paid_deal_ids: set[str] = set()
         self._ws = None
@@ -422,7 +427,10 @@ class Runner:
                 raise
             logger.warning("Не удалось обновить профиль аккаунта при поллинге: %s", exc)
         self._poll_deals()
-        self._poll_reviews()
+        now = time.monotonic()
+        if self._reviews_polled_at is None or now - self._reviews_polled_at >= self.reviews_interval:
+            self._reviews_polled_at = now
+            self._poll_reviews()
 
     def _collect_all_pages(self, fetch_page, extract_items) -> list | None:
         """

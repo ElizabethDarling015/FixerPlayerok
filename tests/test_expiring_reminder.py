@@ -39,22 +39,49 @@ def module(tmp_path, monkeypatch):
     monkeypatch.setattr(showcase_module, "EXPIRING_WARNED_FILE", str(tmp_path / "warned.json"))
     fixer = make_fixer()
     fixer.notifier = RecordingNotifier()
-    items = [lot("a", 23), lot("b", 2.25), lot("c", 30), lot("d", -1)]
+    items = {it.id: it for it in [lot("a", 23), lot("b", 2.25), lot("c", 30), lot("e", 60), lot("d", -1)]}
     fixer.account.get_my_items = lambda status, count, cursor: SimpleNamespace(
-        items=[it for it in items if it.status in status], page_info=None)
-    return ShowcaseModule(fixer), fixer, items
+        items=[it for it in items.values() if it.status in status], page_info=None)
+    fixer.account.get_item = lambda item_id: items.get(item_id)
+    timers = []
+    fixer.spawn = lambda coro: (timers.append(coro), coro.close())
+    mod = ShowcaseModule(fixer)
+    delays = []
+    original = mod._remind_later
+
+    def remember(item_id, until_iso, delay):
+        delays.append((item_id, round(delay / 3600, 2)))
+        return original(item_id, until_iso, delay)
+
+    mod._remind_later = remember
+    return mod, fixer, items, delays
 
 
-def test_reminder_once_per_listing_period(module):
-    mod, fixer, items = module
-    sent = asyncio.run(mod.check_expiring(NOW))
-    assert [it.id for it in sent] == ["a", "b"]
-    assert [left for _, _, left in fixer.notifier.sent] == ["23 ч", "2 ч 15 мин"]
-    # Следующий час — те же лоты не повторяются.
-    assert asyncio.run(mod.check_expiring(NOW + datetime.timedelta(hours=1))) == []
-    # Лот подняли (новый срок), потом он снова подошёл к снятию — напоминание придёт снова.
-    items[0].status_expiration_date = (NOW + datetime.timedelta(days=30, hours=20)).isoformat()
-    assert asyncio.run(mod.check_expiring(NOW + datetime.timedelta(days=30))) != []
+def test_daily_scan_sets_alarm_a_day_before(module):
+    mod, fixer, items, delays = module
+    planned = asyncio.run(mod.check_expiring(NOW))
+    # «c» снимут через 30 ч — будильник через 6 ч; «e» (60 ч) — на следующем просмотре.
+    assert [it.id for it in planned] == ["a", "b", "c"]
+    assert delays == [("a", 0.0), ("b", 0.0), ("c", 6.0)]
+    # Тот же просмотр ещё раз — будильники не дублируются.
+    assert asyncio.run(mod.check_expiring(NOW)) == []
+
+
+def test_alarm_checks_lot_once_and_sends_once(module):
+    mod, fixer, items, _ = module
+    a = items["a"]
+    assert asyncio.run(mod.remind("a", a.status_expiration_date, NOW)) is True
+    assert fixer.notifier.sent == [("a", fixer.notifier.sent[0][1], "23 ч")]
+    assert asyncio.run(mod.remind("a", a.status_expiration_date, NOW)) is False  # один раз на срок
+    b = items["b"]
+    assert asyncio.run(mod.remind("b", b.status_expiration_date, NOW)) is True
+    assert fixer.notifier.sent[-1][2] == "2 ч 15 мин"
+    # Лот подняли (срок новый) — старый будильник ничего не шлёт.
+    c = items["c"]
+    old = c.status_expiration_date
+    c.status_expiration_date = (NOW + datetime.timedelta(days=30)).isoformat()
+    assert asyncio.run(mod.remind("c", old, NOW + datetime.timedelta(hours=6))) is False
+    assert len(fixer.notifier.sent) == 2
 
 
 def test_reminder_notification_looks_like_playerok_and_has_buttons():

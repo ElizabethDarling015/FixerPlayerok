@@ -29,5 +29,6 @@ def test_old_autoresponse_module_and_toggle_are_gone():
     from fixer.settings import ModulesSettings
     assert "autoresponse" not in ModulesSettings.model_fields
     # Старый ключ в main.toml не ломает загрузку.
-    assert ModulesSettings.model_validate({"autoresponse": True, "autorestore": False}).online is True
+    modules = ModulesSettings.model_validate({"autoresponse": True, "autorestore": False, "online": True})
+    assert not hasattr(modules, "online") and modules.autodelivery is True
     assert all(m.name != "autoresponse" for m in build_modules(make_fixer()))

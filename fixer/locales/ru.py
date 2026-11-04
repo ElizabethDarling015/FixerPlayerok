@@ -379,7 +379,6 @@ STRINGS = {
     "btn_reply_menu": "Меню",
     "module_autodelivery": "Авто-выдача",
     "module_autoraise": "Автоподнятие",
-    "module_online": "Вечный онлайн",
     "module_digest": "Сводка дня",
     "module_night": 'Ночное сообщение',
     "night_btn_text": '✏️ Текст',

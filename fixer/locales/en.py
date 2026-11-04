@@ -379,7 +379,6 @@ STRINGS = {
     "btn_reply_menu": "Menu",
     "module_autodelivery": "Auto-delivery",
     "module_autoraise": "Auto-raise",
-    "module_online": "Always online",
     "module_digest": "Daily digest",
     "module_night": 'Night message',
     "night_btn_text": '✏️ Text',
