@@ -815,9 +815,23 @@ STRINGS = {
         'Refill the stock so auto-delivery keeps working.'
     ),
     "notif_stock_empty_paused": "⏸ This stock's items were taken off sale so nobody buys them without goods. Refill the stock and resume them in «🛍 Items».",
-    "notif_item_expired": "⌛ <b>Item delisted: listing period ended</b>\n\n📂 <b>Section:</b> {section}\n🎁 <b>Item:</b> {item}\n💰 <b>Price:</b> {price} ₽\n━━━━━━━━━━━━━━━━━━━\nRelist with the button below — I'll show the price first.",
+    "notif_item_expired": (
+        "⌛ <b>Item taken off sale</b>\n\n"
+        "🎁 <b>Item:</b> {item}\n"
+        "📂 <b>Section:</b> {section}\n"
+        "💰 <b>Price:</b> {price}\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        "💬 {text}"
+    ),
+    "notif_item_expired_plain": (
+        "⌛ <b>Item taken off sale</b>\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        "💬 {text}"
+    ),
+    "notif_item_expired_bot_text": "Your item was taken off sale because the listing period (30 days) ended.",
     "nt_item_expired": "Item expired",
     "test_item_expired": "⌛ Item expired",
+    "test_item_expired_plain": "⌛ Delisted (no item)",
     "notif_blacklist_deal": (
         '🚫 <b>Deal with a blacklisted buyer</b>\n'
         '\n'

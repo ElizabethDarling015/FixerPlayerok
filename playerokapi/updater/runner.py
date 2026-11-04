@@ -9,8 +9,9 @@
    `NewMessageEvent`, `ChatInitializedEvent` (при первом обнаружении чата) и `ItemPaidEvent`
    (по системному маркеру `{{ITEM_PAID}}` в тексте сообщения — аналогично `alleexxeeyy/PlayerokAPI`).
 2. Периодический опрос раз в `requests_delay` секунд (фоновый поток) — обновляет профиль/баланс
-   (`Account.get()`) и сравнивает список сделок (`Account.get_deals()`, с полной пагинацией) со
-   снимком с предыдущего опроса, порождая `NewDealEvent`/`DealStatusChangedEvent` (плюс более
+   (`Account.get()`) и сравнивает список сделок (`Account.get_deals()`) со
+   снимком с предыдущего опроса — каждый цикл первую страницу (50 последних сделок), весь список
+   раз в `DEALS_FULL_INTERVAL` секунд, — порождая `NewDealEvent`/`DealStatusChangedEvent` (плюс более
    конкретные события — `DealConfirmedEvent`, `DealRolledBackEvent`, `ItemSentEvent`, а также
    `DealHasProblemEvent`/`DealProblemResolvedEvent` — по изменению `ItemDeal.has_problem`). Тем же
    потоком, но реже — раз в `REVIEWS_INTERVAL` секунд, — сравнивает список своих отзывов
@@ -55,6 +56,9 @@ _LOG_TEXT_LIMIT = 200
 _MAX_POLL_PAGES = 20
 #: Как часто опрашивать отзывы (новый отзыв не срочный — незачем каждый цикл).
 REVIEWS_INTERVAL = 300.0
+#: Сделки: каждый цикл — только первая страница (новые сделки всегда сверху), весь список —
+#: раз в `DEALS_FULL_INTERVAL` секунд (изменения в старых сделках: подтверждение, спор, возврат).
+DEALS_FULL_INTERVAL = 600.0
 
 # Подписки WS по умолчанию: базовые чаты + seller-полезные item/chatCreated.
 _DEFAULT_WS_SUBSCRIPTIONS = (
@@ -139,6 +143,8 @@ class Runner:
         #: Отзывы опрашиваются реже сделок: раз в `reviews_interval` секунд (первый раз — сразу).
         self.reviews_interval = REVIEWS_INTERVAL
         self._reviews_polled_at: float | None = None
+        self.deals_full_interval = DEALS_FULL_INTERVAL
+        self._deals_full_at: float | None = None
         # In-memory дедуп `ItemPaidEvent` по deal_id (плюс SQLite-журнал, если настроен).
         self._paid_deal_ids: set[str] = set()
         self._ws = None
@@ -432,7 +438,7 @@ class Runner:
             self._reviews_polled_at = now
             self._poll_reviews()
 
-    def _collect_all_pages(self, fetch_page, extract_items) -> list | None:
+    def _collect_all_pages(self, fetch_page, extract_items, max_pages: int = _MAX_POLL_PAGES) -> list | None:
         """
         Собирает элементы со всех страниц курсорной пагинации (максимум `_MAX_POLL_PAGES` страниц,
         с защитой от неподвижного курсора).
@@ -443,7 +449,7 @@ class Runner:
         """
         items: list = []
         cursor: str | None = None
-        for _ in range(_MAX_POLL_PAGES):
+        for _ in range(max_pages):
             try:
                 page = fetch_page(cursor)
             except Exception:
@@ -466,12 +472,18 @@ class Runner:
 
     def _poll_deals(self) -> None:
         is_first_poll = not self._deals_initialized
+        now = time.monotonic()
+        full = (is_first_poll or self._deals_full_at is None
+                or now - self._deals_full_at >= self.deals_full_interval)
         deals = self._collect_all_pages(
             lambda cursor: self.account.get_deals(count=50, after_cursor=cursor),
             lambda page: page.deals,
+            max_pages=_MAX_POLL_PAGES if full else 1,
         )
         if deals is None:
             return
+        if full:
+            self._deals_full_at = now
 
         for deal in deals:
             if not deal or not deal.id:

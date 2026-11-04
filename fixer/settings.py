@@ -42,9 +42,19 @@ class PlayerokSettings(BaseModel):
     cookies: str = Field(min_length=1)
     user_agent: str | None = None
     proxy: str | None = None
-    requests_delay: float = Field(default=5.0, gt=0)
+    #: Пауза между циклами опроса Runner, с (оплаты и сообщения приходят сразу через WebSocket,
+    #: опрос — страховка и подтверждения/споры/возвраты).
+    requests_delay: float = Field(default=15.0, gt=0)
     requests_timeout: float = Field(default=30.0, gt=0)
 
+
+    @field_validator("requests_delay")
+    @classmethod
+    def _old_default_delay(cls, value: float) -> float:
+        # 5 с — прежнее значение по умолчанию: его записывало в main.toml любое сохранение
+        # настроек, хотя никто его не выбирал. Поднимаем до нового (15 с); другое значение,
+        # вписанное вручную, не трогаем.
+        return 15.0 if value == 5.0 else value
 
     @field_validator("cookies")
     @classmethod

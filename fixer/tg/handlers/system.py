@@ -111,6 +111,7 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_stock_empty", "test:stock_empty"),
         ("test_delivery_interrupted", "test:delivery_interrupted"),
         ("test_item_expired", "test:item_expired"),
+        ("test_item_expired_plain", "test:item_expired_plain"),
         ("test_error", "test:error"),
         ("test_started", "test:started"),
         ("test_playerok_unavailable", "test:playerok_unavailable"),
@@ -531,6 +532,13 @@ async def cb_test_item_expiring_soon(query: CallbackQuery, fixer) -> None:
     await _show_sample(query, fixer, "test:item_expiring_soon", text)
 
 
+@router.callback_query(F.data == "test:item_expired_plain")
+async def cb_test_item_expired_plain(query: CallbackQuery, fixer) -> None:
+    """Образец: «лот снят», когда бот не смог определить, какой это лот."""
+    text = fixer.l10n("notif_item_expired_plain", text=fixer.l10n("notif_item_expired_bot_text"))
+    await _show_sample(query, fixer, "test:item_expired_plain", text)
+
+
 @router.callback_query(F.data == "test:item_expiring_plain")
 async def cb_test_item_expiring_plain(query: CallbackQuery, fixer) -> None:
     """Образец: «лот скоро снимут», когда бот не смог определить, какой это лот."""
@@ -623,9 +631,11 @@ async def cb_test_delivery_interrupted(query: CallbackQuery, fixer) -> None:
 
 @router.callback_query(F.data == "test:item_expired")
 async def cb_test_item_expired(query: CallbackQuery, fixer) -> None:
-    """Образец: лот истёк (в настоящем уведомлении — кнопки «Выставить заново» и «Закрыть»)."""
-    text = fixer.l10n("notif_item_expired", item="🌟 GEMINI AI PRO | 18 МЕСЯЦЕВ", section="Gemini → Подписки",
-                      price="222")
+    """Образец: лот снят по сроку (в настоящем — фото лота и кнопки «🔄 Выставить заново»
+    и «❌ Закрыть»; приходит и по сообщению Playerok, и по проверке бота — один раз)."""
+    l10n = fixer.l10n
+    text = l10n("notif_item_expired", item="🌟 GEMINI AI PRO | 18 МЕСЯЦЕВ", section="Gemini → Подписки",
+                price="222 ₽", text=l10n("notif_item_expired_bot_text"))
     await _show_sample(query, fixer, "test:item_expired", text)
 
 

@@ -139,3 +139,40 @@ def test_update_screen_shows_versions():
     assert text.startswith("✅ <b>Уже последняя версия</b>")
     text = update_versions_text(l10n, VersionInfo("6bac635", "ID", error="timeout"))
     assert "GitHub не ответил" in text and "6bac635" in text
+
+
+def test_playerok_expired_message_shown_with_lot_and_not_duplicated(tmp_path, monkeypatch):
+    from fixer.tg import notifications as notif
+    from playerokapi.updater.events import NewMessageEvent
+
+    monkeypatch.setattr(notif, "EXPIRED_NOTIFIED_FILE", str(tmp_path / "expired.json"))
+    fixer = make_fixer()
+    fixer.settings.notifications.new_message = True
+
+    class Bot:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, chat_id, text, reply_markup=None, **_):
+            self.sent.append((text, reply_markup))
+            return SimpleNamespace(chat=SimpleNamespace(id=chat_id), message_id=1)
+
+    bot = Bot()
+    notifier = Notifier(fixer, bot, SimpleNamespace(all_ids={1}))
+    notifier._resolve_item_image = lambda item: asyncio.sleep(0, result=None)
+    item = SimpleNamespace(id="it-1", name="🔥 Photoshop", price=299, game=SimpleNamespace(name="Adobe"),
+                           category=SimpleNamespace(name="Софт"))
+    message = SimpleNamespace(id="m1", user=None, event=None, event_by_user=None, moderator=None, deal=None,
+                              images=[], file=None, buttons=[], item=item,
+                              text="Ваш товар снят с продажи, так как истек срок выставления (30 дней).\n\n"
+                                   "Выставите товар повторно.")
+    system_chat = SimpleNamespace(id="system-chat", type=None, users=[], deals=[])
+    asyncio.run(notifier.on_event(NewMessageEvent(None, system_chat, message)))
+    text, markup = bot.sent[-1]
+    assert text.split("</a>")[-1].startswith("⌛ <b>Лот снят с продажи</b>")
+    assert "🎁 <b>Лот:</b> 🔥 Photoshop" in text and "Adobe → Софт" in text and "299 ₽" in text
+    assert "истек срок выставления" in text
+    assert [[b.callback_data for b in row] for row in markup.inline_keyboard] == [["it:pub:it-1", "close"]]
+    # Проверка бота раз в 6 часов находит тот же лот — второго уведомления нет.
+    asyncio.run(notifier.notify_item_expired(item))
+    assert len(bot.sent) == 1

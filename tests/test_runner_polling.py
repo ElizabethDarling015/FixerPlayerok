@@ -137,3 +137,53 @@ def test_poll_error_keeps_snapshot_uninitialized():
     runner._poll_deals()  # ignore_exceptions=True по умолчанию
     assert runner._deals_initialized is False
     assert drain_events(runner) == []
+
+
+def test_deals_first_page_each_cycle_full_list_every_ten_minutes():
+    from types import SimpleNamespace
+    from playerokapi.updater.runner import Runner
+
+    calls = []
+
+    def get_deals(count, after_cursor=None):
+        calls.append(after_cursor)
+        has_next = after_cursor is None
+        return SimpleNamespace(deals=[], page_info=SimpleNamespace(has_next_page=has_next, end_cursor="c1"))
+
+    account = SimpleNamespace(get_deals=get_deals)
+    runner = Runner(account)
+    runner._poll_deals()                      # первый опрос — весь список (снимок)
+    assert calls == [None, "c1"]
+    calls.clear()
+    runner._poll_deals()                      # дальше — только первая страница
+    assert calls == [None]
+    calls.clear()
+    runner._deals_full_at -= runner.deals_full_interval  # прошло 10 минут
+    runner._poll_deals()
+    assert calls == [None, "c1"]
+
+
+def test_reviews_polled_every_five_minutes():
+    from types import SimpleNamespace
+    from playerokapi.updater.runner import Runner
+
+    asked = []
+    account = SimpleNamespace(
+        get=lambda: None,
+        get_deals=lambda count, after_cursor=None: SimpleNamespace(deals=[], page_info=None),
+        get_my_reviews=lambda count, after_cursor=None: asked.append(1) or SimpleNamespace(reviews=[], page_info=None),
+    )
+    runner = Runner(account)
+    runner._poll_once()
+    runner._poll_once()
+    assert len(asked) == 1
+    runner._reviews_polled_at -= runner.reviews_interval
+    runner._poll_once()
+    assert len(asked) == 2
+
+
+def test_old_default_delay_raised_to_fifteen():
+    from fixer.settings import PlayerokSettings
+    assert PlayerokSettings(cookies="token=x", requests_delay=5.0).requests_delay == 15.0
+    assert PlayerokSettings(cookies="token=x").requests_delay == 15.0
+    assert PlayerokSettings(cookies="token=x", requests_delay=8).requests_delay == 8

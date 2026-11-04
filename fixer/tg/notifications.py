@@ -195,6 +195,25 @@ ITEM_EXPIRING_MARKERS = (
 )
 
 
+#: Маркеры системного сообщения о том, что лот уже сняли по сроку выставления (нижний регистр).
+ITEM_EXPIRED_MARKERS = (
+    "так как истек срок выставления",
+    "так как истёк срок выставления",
+)
+#: Кому уже сообщили «лот снят по сроку» (id лота → время): Playerok присылает своё
+#: сообщение, а бот раз в несколько часов проверяет сам — второе уведомление не нужно.
+EXPIRED_NOTIFIED_FILE = os.path.join(STORAGE_DIR, "expired_notified.json")
+EXPIRED_NOTIFIED_KEEP = 3 * 24 * 3600
+
+
+def _is_item_expired_message(text: str | None) -> bool:
+    """True, если сообщение площадки — «Ваш товар снят с продажи, так как истек срок выставления»."""
+    if not text:
+        return False
+    low = text.lower()
+    return any(marker in low for marker in ITEM_EXPIRED_MARKERS)
+
+
 def _is_item_expiring_message(text: str | None) -> bool:
     """True, если сообщение — системное предупреждение о снятии лота."""
     if not text:
@@ -312,10 +331,11 @@ def started_keyboard(l10n) -> InlineKeyboardMarkup:
 
 
 def item_expired_keyboard(l10n, item_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=l10n("it_btn_publish"), callback_data=f"it:pub:{item_id}")],
-        [InlineKeyboardButton(text=l10n("btn_close"), callback_data="close")],
-    ])
+    """«⌛ Лот снят с продажи»: выставить заново (через экран с ценой) и закрыть — одним рядом."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("it_btn_publish"), callback_data=f"it:pub:{item_id}"),
+        InlineKeyboardButton(text=l10n("btn_close"), callback_data="close"),
+    ]])
 
 
 def item_expiring_keyboard(l10n, item_id: str) -> InlineKeyboardMarkup:
@@ -778,7 +798,7 @@ class Notifier:
     # Снятие лота через 7 дней: какой товар имеется в виду
     # ------------------------------------------------------------------
 
-    async def _resolve_expiring_item(self, message, chat):
+    async def _resolve_expiring_item(self, message, chat, matches=None):
         item = getattr(message, "item", None)
         if item and getattr(item, "name", None):
             return item
@@ -799,7 +819,7 @@ class Notifier:
         # (поле item) — берём это сообщение из истории и по нему полную карточку лота.
         account = self.fixer.account
         if account is not None and chat is not None and getattr(chat, "id", None):
-            found = await self._expiring_item_from_history(chat.id, message)
+            found = await self._expiring_item_from_history(chat.id, message, matches)
             if found is not None:
                 return found
 
@@ -814,7 +834,7 @@ class Notifier:
                 logger.debug("Не удалось достать лот из чата {}: {}", chat.id, exc)
         return None
 
-    async def _expiring_item_from_history(self, chat_id: str, message):
+    async def _expiring_item_from_history(self, chat_id: str, message, matches=None):
         """Лот из истории чата уведомлений: то же сообщение (по id), иначе самое свежее
         «будет снят с продажи» с лотом. Возвращает полную карточку лота (раздел, цена, обложка)."""
         from .handlers.chats import _fetch_messages_sync  # штатный запрос + запасной при 403
@@ -827,7 +847,8 @@ class Notifier:
         wanted_id = getattr(message, "id", None)
         candidates = [m for m in messages if wanted_id and getattr(m, "id", None) == wanted_id]
         if not candidates:
-            candidates = [m for m in messages if _is_item_expiring_message(getattr(m, "text", None))]
+            matches = matches or _is_item_expiring_message
+            candidates = [m for m in messages if matches(getattr(m, "text", None))]
         for candidate in candidates:
             linked = getattr(candidate, "item", None)
             if linked is None or not (getattr(linked, "id", None) or getattr(linked, "slug", None)):
@@ -910,6 +931,75 @@ class Notifier:
             photo_url=photo,
             reply_markup=close_keyboard(l10n),
         )
+
+    # ------------------------------------------------------------------
+    # Лот снят по сроку выставления
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _load_expired_notified() -> dict[str, float]:
+        try:
+            if os.path.isfile(EXPIRED_NOTIFIED_FILE):
+                with open(EXPIRED_NOTIFIED_FILE, encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return {str(k): float(v) for k, v in data.items()}
+        except Exception as exc:
+            logger.debug("Не удалось прочитать {}: {}", EXPIRED_NOTIFIED_FILE, exc)
+        return {}
+
+    def _claim_expired(self, item_id: str | None) -> bool:
+        """True — о снятии этого лота ещё не сообщали (и теперь он отмечен)."""
+        if not item_id:
+            return True
+        now = time.time()
+        notified = {k: v for k, v in self._load_expired_notified().items() if now - v < EXPIRED_NOTIFIED_KEEP}
+        if item_id in notified:
+            return False
+        notified[item_id] = now
+        try:
+            os.makedirs(os.path.dirname(EXPIRED_NOTIFIED_FILE) or ".", exist_ok=True)
+            with open(EXPIRED_NOTIFIED_FILE, "w", encoding="utf-8") as f:
+                json.dump(notified, f)
+        except Exception as exc:
+            logger.debug("Не удалось сохранить {}: {}", EXPIRED_NOTIFIED_FILE, exc)
+        return True
+
+    async def _send_item_expired(self, item, text: str, remember_chat: str | None = None) -> None:
+        """«⌛ Лот снят с продажи» — как «Лот скоро снимут»: фото, лот, раздел, цена, текст,
+        кнопки «🔄 Выставить заново» и «❌ Закрыть»."""
+        l10n = self.fixer.l10n
+        price = getattr(item, "price", None)
+        photo = await self._resolve_item_image(item)
+        await self._send_all(
+            l10n(
+                "notif_item_expired",
+                item=_esc(getattr(item, "name", None) or "?"),
+                section=_esc(_get_section_from_item(item)),
+                price=f"{_fmt_money(price)} ₽" if price is not None else "—",
+                text=text,
+            ),
+            remember_chat=remember_chat,
+            photo_url=photo,
+            reply_markup=item_expired_keyboard(l10n, item.id) if getattr(item, "id", None)
+            else close_keyboard(l10n),
+        )
+
+    async def _notify_item_expired_message(self, message, chat) -> None:
+        """Сообщение площадки «товар снят с продажи, так как истек срок выставления»."""
+        l10n = self.fixer.l10n
+        text = _esc(html.unescape((message.text or "").strip())) or "…"
+        remember = chat.id if chat is not None else None
+        item = await self._resolve_expiring_item(message, chat, _is_item_expired_message)
+        if item is None:
+            await self._send_all(l10n("notif_item_expired_plain", text=text), remember_chat=remember,
+                                 reply_markup=close_keyboard(l10n))
+            return
+        if not self._claim_expired(getattr(item, "id", None)):
+            logger.debug("О снятии лота {} уже сообщали", getattr(item, "id", None))
+            return
+        await self._send_item_expired(item, text, remember)
+
     # ------------------------------------------------------------------
     # События Runner
     # ------------------------------------------------------------------
@@ -1146,6 +1236,9 @@ class Notifier:
         # Выплата и «лот скоро снимут» — свои шаблоны.
         if _is_payout_message(message.text):
             await self._notify_payout(message, chat)
+            return
+        if _is_item_expired_message(message.text):
+            await self._notify_item_expired_message(message, chat)
             return
         if _is_item_expiring_message(message.text):
             await self._notify_item_expiring(message, chat)
@@ -1565,8 +1658,7 @@ class Notifier:
         """Лот снят с продажи по истечении срока — с кнопкой «Выставить заново» (через экран с ценой)."""
         if not self._toggles.item_expired:
             return
-        l10n = self.fixer.l10n
-        from ..storefront import section_of
-        text = l10n("notif_item_expired", item=_esc(getattr(item, "name", None) or "?"),
-                    section=_esc(section_of(item)), price=_esc(getattr(item, "price", None) or "?"))
-        await self._send_all(text, reply_markup=item_expired_keyboard(l10n, item.id))
+        # Сообщение площадки об этом лоте уже пришло и было показано — второе не нужно.
+        if not self._claim_expired(getattr(item, "id", None)):
+            return
+        await self._send_item_expired(item, _esc(self.fixer.l10n("notif_item_expired_bot_text")))
