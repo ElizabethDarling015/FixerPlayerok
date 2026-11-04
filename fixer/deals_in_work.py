@@ -11,8 +11,9 @@
 
 Порядок — порядок появления в разделе: новая оплата и новый спор (по сделке, которой в разделе
 не было) встают в конец списка; сделка, которая уже была в разделе и получила спор, остаётся
-на своём месте. Порядок хранится в `storage/deals_in_work.json`, чтобы не путаться после
-перезапуска.
+на своём месте. На экране сделки со спором показываются первыми (`listed()`), внутри обеих
+групп — тот же порядок появления. Порядок хранится в `storage/deals_in_work.json`, чтобы
+не путаться после перезапуска.
 
 Число в кнопке главного меню держится в памяти:
 
@@ -96,8 +97,26 @@ class DealsInWork:
         with self._lock:
             return list(self._deals.values())
 
+    def listed(self) -> list:
+        """Порядок для экрана: сначала сделки со спором, затем остальные (внутри — порядок появления)."""
+        deals = self.deals()
+        return sorted(deals, key=lambda deal: not getattr(deal, "has_problem", False))
+
     def get(self, deal_id: str):
         return self._deals.get(deal_id)
+
+    def find(self, wanted: str):
+        """Сделка раздела по ID сделки или по ID её чата (его показывает карточка в строке 🆔)."""
+        wanted = (wanted or "").strip().lower()
+        with self._lock:
+            deals = list(self._deals.values())
+        for deal in deals:
+            if (getattr(deal, "id", "") or "").lower() == wanted:
+                return deal
+        for deal in deals:
+            if (getattr(getattr(deal, "chat", None), "id", "") or "").lower() == wanted:
+                return deal
+        return None
 
     def is_sent(self, deal_id: str) -> bool:
         """Выдача по сделке уже подтверждена (сделка в разделе только из-за спора)."""

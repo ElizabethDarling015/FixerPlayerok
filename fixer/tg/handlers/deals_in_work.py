@@ -1,10 +1,14 @@
 """Раздел «⏳ Сделки в работе» (главное меню, справа от «Чатов»): всё в одном сообщении.
 
-* Список — неподтверждённые продажи и сделки со спором в порядке появления
-  (данные — `fixer.deals_in_work`, см. `fixer/deals_in_work.py`). По сделке: лот, раздел,
-  покупатель и цена, дата оплаты, пометка «⚠️ Спор».
-* Карточка сделки — ряд 1: «✅ Подтвердить выдачу» и «📦 Выдать со склада»,
-  ряд 2: «↩️ К списку» и «🏠 Главное меню». Reply на карточку отвечает в чат сделки (строка 🆔).
+* Список — неподтверждённые продажи и сделки со спором: сначала споры, затем остальные, внутри —
+  в порядке появления (данные — `fixer.deals_in_work`, см. `fixer/deals_in_work.py`). По сделке:
+  лот, раздел, покупатель и цена, дата оплаты, пометка «⚠️ Спор».
+* «🔎 Найти по ID» — ID сделки (из уведомления) или ID чата (строка 🆔 карточки): ваше сообщение
+  удаляется, карточка — в том же сообщении. Сделку вне раздела (уже подтверждена, завершена,
+  возвращена) бот загружает с Playerok; у завершённой и возвращённой — только навигация.
+* Карточка сделки — ряд 1: «✅ Подтвердить», «📦 Выдать», «↩️ Возврат»,
+  ряд 2: «◀️ Назад» и «🏠 Главное меню». Reply на карточку отвечает в чат сделки (строка 🆔).
+  Её же открывает «📋 Карточка сделки» под уведомлением «Проблема в сделке».
 * «Подтвердить выдачу» — тот же запрос, что кнопка в «Новой сделке» (`updateDeal → SENT`),
   сразу, без промежуточного вопроса.
 * «📦 Выдать со склада» отправляет покупателю одну позицию со склада автовыдачи этого лота
@@ -16,19 +20,26 @@ from __future__ import annotations
 
 import asyncio
 import html
+import re
+import time
 from contextlib import suppress
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from loguru import logger
 
 from playerokapi.autodelivery import AutoDeliveryManager
-from playerokapi.common.enums import ItemDealStatuses
+from playerokapi.common.enums import ItemDealDirections, ItemDealStatuses
 
 from ... import stocks
+from ...deals_in_work import FINAL_STATUSES, raw_status
 from ...sales_stats import seller_tz
-from .common import nav_row, paginate, pager_row, safe_edit, with_error
+from .common import nav_row, paginate, pager_row, remember_panel, safe_edit, show_in_panel, with_error
 from .deal_actions import _confirm_with_retry, _is_not_found
 from .last_deals import SEPARATOR, _dates_for, _sections_for, format_deal_date
 
@@ -102,7 +113,8 @@ def build_list(l10n, deals: list, page: int, sections: dict | None = None,
     pager = pager_row("dw:p", page, total_pages)
     if pager:
         builder.row(*pager)
-    builder.row(InlineKeyboardButton(text=l10n("ld_btn_refresh"), callback_data=f"dw:r:{page}"))
+    builder.row(InlineKeyboardButton(text=l10n("ld_btn_refresh"), callback_data=f"dw:r:{page}"),
+                InlineKeyboardButton(text=l10n("dw_btn_find"), callback_data="dw:find"))
     builder.row(*nav_row(l10n))
     return text, builder.as_markup()
 
@@ -116,14 +128,23 @@ def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: st
     сделки в работе больше нет: остаётся только навигация. `refunded` — только что оформлен
     возврат (тоже только навигация).
     """
-    done = done or refunded
+    status = raw_status(deal)
+    closed = status in FINAL_STATUSES  # найдена поиском, уже завершена или возвращена
+    if status == "ROLLED_BACK":
+        refunded = True
+    done = done or refunded or closed
     problem = bool(getattr(deal, "has_problem", False))
     state = ""
     if problem:
         state += "\n" + l10n("dw_card_problem")
     if sent and problem and not done:
         state += "\n" + l10n("dw_card_sent")
-    title = "dw_card_refunded_title" if refunded else ("dw_card_done_title" if done else "dw_card_title")
+    if refunded:
+        title = "dw_card_refunded_title"
+    elif closed:
+        title = "dw_card_closed_title"
+    else:
+        title = "dw_card_done_title" if done else "dw_card_title"
     text = l10n(title) + "\n" + SEPARATOR + "\n" + l10n(
         "dw_card",
         item=html.escape(_item_name(deal)),
@@ -232,7 +253,7 @@ async def show_list(query: CallbackQuery, fixer, page: int) -> None:
     l10n = fixer.l10n
     tracker = fixer.deals_in_work
     _last_page[query.from_user.id] = page
-    deals = tracker.deals()
+    deals = tracker.listed()
     page_deals = paginate(deals, page, PER_PAGE)[0]
     sections = await _sections_for(fixer, page_deals) if page_deals else {}
     dates = await _dates(fixer, page_deals) if page_deals else {}
@@ -240,7 +261,7 @@ async def show_list(query: CallbackQuery, fixer, page: int) -> None:
     await safe_edit(query.message, text, markup)
 
 
-async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False, refunded: bool = False) -> None:
+async def card_view(fixer, deal, *, done: bool = False, refunded: bool = False) -> tuple[str, object]:
     tracker = fixer.deals_in_work
     with suppress(Exception):
         await asyncio.to_thread(stocks.resolve_delivery, fixer, deal, True)
@@ -251,10 +272,71 @@ async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False, re
     if notifier is not None:
         with suppress(Exception):
             chat_id = await notifier._resolve_deal_chat_id(deal)
-    text, markup = build_card(fixer.l10n, deal, section=section, date=date, chat_id=chat_id,
-                              sent=tracker.is_sent(deal.id), give_state=give_state(fixer, deal), done=done,
-                              refunded=refunded)
-    await safe_edit(query.message, text, markup)
+    if chat_id is None:
+        chat_id = getattr(getattr(deal, "chat", None), "id", None)
+    if tracker.get(deal.id) is not None:
+        sent = tracker.is_sent(deal.id)
+    else:
+        sent = raw_status(deal) not in (None, "PAID")
+    return build_card(fixer.l10n, deal, section=section, date=date, chat_id=chat_id, sent=sent,
+                      give_state=give_state(fixer, deal), done=done, refunded=refunded)
+
+
+async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False, refunded: bool = False) -> None:
+    await safe_edit(query.message, *await card_view(fixer, deal, done=done, refunded=refunded))
+
+
+# ----------------------------------------------------------------------
+# Сделки вне раздела (найдены поиском или открыты из уведомления о споре)
+# ----------------------------------------------------------------------
+
+#: id сделки → сделка, которой нет в разделе (уже подтверждена без спора, завершена…).
+_extra: dict[str, object] = {}
+EXTRA_LIMIT = 50
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+#: Сколько ждать ID в поиске; потом сообщения снова обычные.
+WAIT_SECONDS = 10 * 60
+
+
+class DwSearch(StatesGroup):
+    deal_id = State()
+
+
+def _remember_extra(deal) -> None:
+    _extra.pop(deal.id, None)
+    _extra[deal.id] = deal
+    while len(_extra) > EXTRA_LIMIT:
+        _extra.pop(next(iter(_extra)))
+
+
+def _deal(fixer, deal_id: str):
+    """Сделка по ID: из раздела, иначе из найденных поиском."""
+    return fixer.deals_in_work.get(deal_id) or _extra.get(deal_id)
+
+
+async def lookup_deal(fixer, wanted: str):
+    """Сделка по ID сделки или чата: сначала в разделе, затем у Playerok.
+
+    Возвращает (сделка, ключ ошибки или None)."""
+    deal = fixer.deals_in_work.find(wanted)
+    if deal is not None:
+        return deal, None
+    if wanted in _extra:
+        return _extra[wanted], None
+    if fixer.account is None:
+        return None, "dw_offline"
+    try:
+        deal = await asyncio.to_thread(fixer.account.get_deal, wanted)
+    except Exception as exc:
+        logger.info("[в работе] Сделка {} не найдена: {}", wanted, exc)
+        deal = None
+    if deal is None or not getattr(deal, "id", None):
+        return None, "dw_find_not_found"
+    direction = getattr(deal, "direction", None)
+    if direction is not None and direction != ItemDealDirections.OUT:
+        return None, "dw_find_purchase"
+    _remember_extra(deal)
+    return deal, None
 
 
 def _offline(fixer) -> bool:
@@ -263,7 +345,8 @@ def _offline(fixer) -> bool:
 
 @router.callback_query(F.data == "dw")
 @router.callback_query(F.data.regexp(r"^dw:(p|r):\d+$"))
-async def cb_list(query: CallbackQuery, fixer) -> None:
+async def cb_list(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    await state.clear()
     if _offline(fixer):
         await _answer(query, fixer.l10n("dw_offline"), alert=True)
         return
@@ -276,14 +359,15 @@ async def cb_list(query: CallbackQuery, fixer) -> None:
 
 
 @router.callback_query(F.data == "dw:back")
-async def cb_back(query: CallbackQuery, fixer) -> None:
+async def cb_back(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    await state.clear()
     await _answer(query)
     await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
 
 
 @router.callback_query(F.data.startswith("dw:o:"))
 async def cb_open(query: CallbackQuery, fixer) -> None:
-    deal = fixer.deals_in_work.get(query.data.split(":", 2)[2])
+    deal = _deal(fixer, query.data.split(":", 2)[2])
     if deal is None:
         await _answer(query, fixer.l10n("dw_gone"), alert=True)
         await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
@@ -302,7 +386,7 @@ async def cb_confirm(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
     tracker = fixer.deals_in_work
     deal_id = query.data.split(":", 2)[2]
-    deal = tracker.get(deal_id)
+    deal = _deal(fixer, deal_id)
     if _offline(fixer):
         await _answer(query, l10n("deal_confirm_offline"), alert=True)
         return
@@ -330,7 +414,7 @@ async def cb_confirm(query: CallbackQuery, fixer) -> None:
 @router.callback_query(F.data.startswith("dw:give:"))
 async def cb_give(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
-    deal = fixer.deals_in_work.get(query.data.split(":", 2)[2])
+    deal = _deal(fixer, query.data.split(":", 2)[2])
     if deal is None:
         await _answer(query, l10n("dw_gone"), alert=True)
         await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
@@ -376,7 +460,7 @@ def build_refund_confirm(l10n, deal, error: str | None = None) -> tuple[str, obj
 
 @router.callback_query(F.data.startswith("dw:rb:"))
 async def cb_refund(query: CallbackQuery, fixer) -> None:
-    deal = fixer.deals_in_work.get(query.data.split(":", 2)[2])
+    deal = _deal(fixer, query.data.split(":", 2)[2])
     if deal is None:
         await _answer(query, fixer.l10n("dw_gone"), alert=True)
         await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
@@ -390,7 +474,7 @@ async def cb_refund_ok(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
     tracker = fixer.deals_in_work
     deal_id = query.data.split(":", 2)[2]
-    deal = tracker.get(deal_id)
+    deal = _deal(fixer, deal_id)
     if deal is None:
         await _answer(query, l10n("dw_gone"), alert=True)
         await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
@@ -408,4 +492,64 @@ async def cb_refund_ok(query: CallbackQuery, fixer) -> None:
         return
     logger.info("[в работе] Возврат по сделке {} оформлен из бота", deal_id)
     tracker.mark_rolled_back(deal_id)
+    _extra.pop(deal_id, None)
     await show_card(query, fixer, deal, refunded=True)
+
+
+# ----------------------------------------------------------------------
+# Поиск по ID и карточка из уведомления о споре
+# ----------------------------------------------------------------------
+
+def _find_prompt(l10n) -> tuple[str, object]:
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("btn_cancel"), callback_data="dw:back")]])
+    return l10n("dw_find_prompt"), markup
+
+
+@router.callback_query(F.data == "dw:find")
+async def cb_find(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    if _offline(fixer):
+        await _answer(query, fixer.l10n("dw_offline"), alert=True)
+        return
+    await state.set_state(DwSearch.deal_id)
+    await state.update_data(since=time.time())
+    await remember_panel(state, query.message)
+    await _answer(query)
+    await safe_edit(query.message, *_find_prompt(fixer.l10n))
+
+
+@router.message(StateFilter(DwSearch.deal_id), F.text)
+async def on_find_id(message: Message, state: FSMContext, fixer) -> None:
+    l10n = fixer.l10n
+    data = await state.get_data()
+    # Reply на уведомление или давно забытое ожидание — не поиск: отпускаем дальше.
+    if message.reply_to_message is not None or time.time() - data.get("since", 0) > WAIT_SECONDS:
+        await state.clear()
+        raise SkipHandler()
+    found = UUID_RE.search(message.text or "")
+    if found is None:
+        text, markup = _find_prompt(l10n)
+        await show_in_panel(message, state, with_error(l10n("dw_find_bad"), text), markup)
+        return
+    deal, error = await lookup_deal(fixer, found.group(0).lower())
+    if deal is None:
+        text, markup = _find_prompt(l10n)
+        await show_in_panel(message, state, with_error(l10n(error), text), markup)
+        return
+    logger.info("[в работе] Найдена сделка {} (поиск по ID)", deal.id)
+    await show_in_panel(message, state, *await card_view(fixer, deal))
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("dw:n:"))
+async def cb_from_notification(query: CallbackQuery, fixer) -> None:
+    """«📋 Карточка сделки» под уведомлением о споре: карточка — в том же сообщении."""
+    if _offline(fixer):
+        await _answer(query, fixer.l10n("dw_offline"), alert=True)
+        return
+    deal, error = await lookup_deal(fixer, query.data.split(":", 2)[2])
+    if deal is None:
+        await _answer(query, fixer.l10n(error), alert=True)
+        return
+    await _answer(query)
+    await show_card(query, fixer, deal)

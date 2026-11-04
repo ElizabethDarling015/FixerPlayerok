@@ -367,6 +367,14 @@ def message_image_urls(message) -> list[str]:
     return urls
 
 
+def deal_problem_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
+    """«⚠️ Проблема в сделке»: открыть карточку сделки (в этом же сообщении) или закрыть."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("deal_btn_card"), callback_data=f"dw:n:{deal_id}"),
+        InlineKeyboardButton(text=l10n("btn_close"), callback_data="close"),
+    ]])
+
+
 def delivery_failed_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
     """«⚠️ Товар не выдан»: закрыть или выдать со склада ещё раз."""
     return InlineKeyboardMarkup(inline_keyboard=[[
@@ -1243,7 +1251,7 @@ class Notifier:
                 section=_esc(section),
                 item=_esc(item_name),
                 deal_id=_esc(deal.id),
-            ))
+            ), reply_markup=deal_problem_keyboard(l10n, deal.id))
 
         elif event_type is EventTypes.DEAL_PROBLEM_RESOLVED and self._toggles.deal_problem:
             deal = event.deal

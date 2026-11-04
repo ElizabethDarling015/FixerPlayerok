@@ -203,6 +203,7 @@ def fixer(monkeypatch, tmp_path):
     f = make_fixer()
     f.deals_in_work = DealsInWork(order_file=None)
     f.account.get_my_items = lambda status, count: SimpleNamespace(items=[])
+    dw._extra.clear()  # найденные поиском сделки — между тестами не переносятся
     return f
 
 
@@ -330,3 +331,132 @@ def test_refund_refused_shows_error_in_same_message(fixer):
     text, markup = query.message.edits[-1]
     assert text.startswith("⚠️ Playerok не оформил возврат: FORBIDDEN")
     assert fixer.deals_in_work.count == 1
+
+
+# ----------------------------------------------------------------------
+# Споры сверху, поиск по ID, карточка из уведомления о споре
+# ----------------------------------------------------------------------
+
+def test_disputes_listed_first_in_order_of_appearance():
+    t = DealsInWork(order_file=None)
+    for d in (deal(1), deal(2, problem=True), deal(3), deal(4, status="SENT", problem=True)):
+        t.observe(d)
+    assert [d.id for d in t.listed()] == ["d2", "d4", "d1", "d3"]
+    assert ids(t) == ["d1", "d2", "d3", "d4"]  # сам порядок появления не меняется
+
+
+def test_list_has_find_button(fixer):
+    fixer.deals_in_work.observe(deal(1))
+    _, markup = dw.build_list(fixer.l10n, fixer.deals_in_work.listed(), 0)
+    assert ["dw:r:0", "dw:find"] in [[b.callback_data for b in row] for row in markup.inline_keyboard]
+
+
+class PanelBot:
+    def __init__(self):
+        self.edits = []
+
+    async def edit_message_text(self, text, chat_id, message_id, reply_markup=None):
+        self.edits.append((text, reply_markup))
+
+
+class UserMessage:
+    def __init__(self, text, bot):
+        self.text, self.bot, self.reply_to_message, self.deleted = text, bot, None, False
+
+    async def delete(self):
+        self.deleted = True
+
+    async def answer(self, text, reply_markup=None):
+        raise AssertionError("бот прислал новое сообщение: " + text)
+
+
+def _search_state():
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+    return FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=1, user_id=1))
+
+
+def _search(fixer, text):
+    bot, state = PanelBot(), _search_state()
+    query = FakeQuery("dw:find")
+    query.message.chat, query.message.message_id = SimpleNamespace(id=1), 7
+    asyncio.run(dw.cb_find(query, fixer, state))
+    message = UserMessage(text, bot)
+    asyncio.run(dw.on_find_id(message, state, fixer))
+    return bot, message, state
+
+
+UID = "1f1d6faf-6864-6a00-726e-34195bd780d6"
+
+
+def test_find_by_deal_id_and_chat_id_opens_card_in_same_message(fixer):
+    d = deal(1)
+    d.id = UID
+    fixer.deals_in_work.observe(d)
+    bot, message, state = _search(fixer, f"  {UID.upper()} ")
+    assert message.deleted and "⏳ <b>Сделка в работе</b>" in bot.edits[-1][0]
+    assert asyncio.run(state.get_state()) is None
+    bot, _, _ = _search(fixer, "чат chat-1")  # ID чата — не UUID: подсказка с ошибкой
+    assert bot.edits[-1][0].startswith("⚠️ Не вижу ID")
+
+
+def test_find_loads_deal_outside_section_and_refund_works(fixer):
+    calls = []
+    outside = deal(5, status="SENT")
+    outside.id = UID
+    fixer.account.get_deal = lambda deal_id: outside if deal_id == UID else None
+    fixer.account.update_deal = lambda deal_id, status: calls.append((deal_id, status.name))
+    bot, _, _ = _search(fixer, UID)
+    text, markup = bot.edits[-1]
+    assert "Сделка в работе" in text
+    assert [b.callback_data for b in markup.inline_keyboard[0]] == [f"dw:sent:{UID}", f"dw:give:{UID}", f"dw:rb:{UID}"]
+    query = FakeQuery(f"dw:rbok:{UID}")
+    asyncio.run(dw.cb_refund_ok(query, fixer))
+    assert calls == [(UID, "ROLLED_BACK")]
+    # Завершённая сделка — только навигация.
+    outside.raw_status = SimpleNamespace(name="CONFIRMED")
+    dw._extra.clear()
+    bot, _, _ = _search(fixer, UID)
+    text, markup = bot.edits[-1]
+    assert text.startswith("🤝 <b>Сделка завершена</b>")
+    assert [[b.callback_data for b in row] for row in markup.inline_keyboard] == [["dw:back", "menu"]]
+
+
+def test_find_not_found_and_purchase(fixer):
+    fixer.account.get_deal = lambda deal_id: None
+    bot, _, state = _search(fixer, UID)
+    assert bot.edits[-1][0].startswith("⚠️ Сделка с таким ID не найдена.")
+    assert asyncio.run(state.get_state()) is not None  # ждём следующий ID
+    mine = deal(6, direction=ItemDealDirections.IN)
+    fixer.account.get_deal = lambda deal_id: mine
+    dw._extra.clear()
+    bot, _, _ = _search(fixer, UID)
+    assert bot.edits[-1][0].startswith("⚠️ Это ваша покупка")
+
+
+def test_dispute_notification_has_card_and_close_in_one_row(fixer):
+    from playerokapi.common.enums import EventTypes
+    from fixer.tg.notifications import Notifier
+
+    class Bot:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, chat_id, text, reply_markup=None, **_):
+            self.sent.append((text, reply_markup))
+            return SimpleNamespace(chat=SimpleNamespace(id=chat_id), message_id=1)
+
+    bot = Bot()
+    notifier = Notifier(fixer, bot, SimpleNamespace(all_ids={1}))
+    d = deal(1, problem=True)
+    d.item.game = SimpleNamespace(name="Gemini")
+    asyncio.run(notifier.on_event(SimpleNamespace(type=EventTypes.DEAL_HAS_PROBLEM, deal=d)))
+    text, markup = bot.sent[-1]
+    assert "Проблема в сделке" in text
+    assert [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard] == [
+        [("📋 Карточка сделки", "dw:n:d1"), ("❌ Закрыть", "close")]]
+    fixer.deals_in_work.observe(d)
+    query = FakeQuery("dw:n:d1")
+    asyncio.run(dw.cb_from_notification(query, fixer))
+    assert "⚠️ <b>Открыт спор</b>" in query.message.edits[-1][0]

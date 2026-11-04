@@ -239,6 +239,17 @@ STRINGS = {
     ),
     "dw_card_refunded_title": '↩️ <b>Refunded</b>',
     "dw_refund_failed": 'Playerok did not process the refund: {error}',
+    "dw_btn_find": '🔎 Find by ID',
+    "dw_find_prompt": (
+        '🔎 <b>Find a deal</b>\n\n'
+        'Send the deal ID — copy it from the notification («🆔 Deal ID»). '
+        'The chat ID from the deal card works too.'
+    ),
+    "dw_find_bad": 'No ID found — it looks like 1f1d6faf-6864-6a00-726e-34195bd780d6.',
+    "dw_find_not_found": 'No deal with this ID.',
+    "dw_find_purchase": 'This is your purchase, not a sale.',
+    "dw_card_closed_title": '🤝 <b>Deal completed</b>',
+    "deal_btn_card": '📋 Deal card',
     "dw_gone": 'This deal is no longer in progress.',
     "dw_already_sent": 'Delivery for this deal is already confirmed — waiting for the dispute to be resolved.',
     "dw_give_ok": '📦 The item was sent to the buyer in the deal chat.',
