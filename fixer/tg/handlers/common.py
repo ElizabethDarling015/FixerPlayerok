@@ -10,7 +10,19 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 
 async def safe_edit(message: Message, text: str, reply_markup=None) -> None:
-    """`edit_text`, не падающий на «message is not modified» (повторное нажатие кнопки)."""
+    """`edit_text`, не падающий на «message is not modified» (повторное нажатие кнопки).
+
+    Уведомление с фото текстом не правится (у него подпись): тогда экран приходит новым
+    сообщением, а уведомление удаляется — например, «⬆️ Обновить премиум» под «Лот скоро снимут»."""
+    if getattr(message, "photo", None):
+        try:
+            await message.answer(text, reply_markup=reply_markup)
+        except Exception as exc:
+            logger.debug("Экран вместо фото-уведомления не отправлен: {}", exc)
+            return
+        with suppress(Exception):
+            await message.delete()
+        return
     with suppress(TelegramBadRequest):
         await message.edit_text(text, reply_markup=reply_markup)
 

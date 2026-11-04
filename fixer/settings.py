@@ -215,6 +215,8 @@ class NotificationsSettings(BaseModel):
     errors: bool = True
     stock_empty: bool = True
     item_expired: bool = True
+    #: Напоминание бота за сутки до снятия лота по сроку выставления.
+    item_expiring: bool = True
     blacklist: bool = True
 
 

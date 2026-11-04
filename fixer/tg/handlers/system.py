@@ -14,7 +14,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from loguru import logger
 
-from ...self_update import DEFAULT_REPO, update_from_github
+from ...self_update import DEFAULT_REPO, check_versions, update_from_github
 from ..chat_kinds import SUPPORT_TITLE
 from ..notifications import build_new_deal_text, build_payout_details, build_started_text, started_keyboard
 from .common import nav_row, pager_row, safe_edit
@@ -92,6 +92,7 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_payout", "test:payout"),
         ("test_item_expiring", "test:item_expiring"),
         ("test_item_expiring_plain", "test:item_expiring_plain"),
+        ("test_item_expiring_soon", "test:item_expiring_soon"),
         ("test_new_deal", "test:new_deal"),
         ("test_deal_confirmed", "test:deal_confirmed"),
         ("test_delivery_ok", "test:delivery_ok"),
@@ -515,6 +516,21 @@ async def cb_test_staff_finished(query: CallbackQuery, fixer) -> None:
     await _show_sample(query, fixer, "test:staff_finished", text)
 
 
+@router.callback_query(F.data == "test:item_expiring_soon")
+async def cb_test_item_expiring_soon(query: CallbackQuery, fixer) -> None:
+    """Образец: напоминание бота за сутки до снятия (в настоящем — с фото лота
+    и кнопками «⬆️ Обновить премиум» и «❌ Закрыть»)."""
+    l10n = fixer.l10n
+    text = l10n(
+        "notif_item_expiring",
+        item="🔥 Adobe Photoshop 2026 — Бессрочная лицензия | Автовыдача",
+        section="Adobe → Софт",
+        price="299 ₽",
+        text=l10n("notif_item_expiring_soon_text", until="05.11.2026 в 14:42", left=l10n("left_hours", hours=23)),
+    )
+    await _show_sample(query, fixer, "test:item_expiring_soon", text)
+
+
 @router.callback_query(F.data == "test:item_expiring_plain")
 async def cb_test_item_expiring_plain(query: CallbackQuery, fixer) -> None:
     """Образец: «лот скоро снимут», когда бот не смог определить, какой это лот."""
@@ -638,18 +654,34 @@ def _get_test_item_url(item) -> str | None:
 # Остальные обработчики раздела "Система"
 # ------------------------------------------------------------------
 
+def update_versions_text(l10n, info) -> str:
+    """Строка версий для экрана обновления: «fd10ee6 → 6bac635» с заголовками коммитов."""
+    if not info.current:
+        return l10n("sys_update_version_unknown", error=html.escape(info.error or "?"))
+    current = l10n("sys_update_commit", sha=info.current, subject=html.escape(info.current_subject))
+    if info.error or not info.latest:
+        return (l10n("sys_update_version_current", current=current)
+                + "\n" + l10n("sys_update_version_no_github", error=html.escape(info.error or "?")))
+    if info.up_to_date:
+        return l10n("sys_update_version_latest", current=current)
+    latest = l10n("sys_update_commit", sha=info.latest, subject=html.escape(info.latest_subject))
+    return l10n("sys_update_version_new", old=info.current, new=info.latest, current=current, latest=latest)
+
+
 @router.callback_query(F.data == "sys:update")
 async def cb_update_confirm(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
+    await query.answer()
+    await safe_edit(query.message, l10n("sys_update_checking"))
+    info = await asyncio.to_thread(check_versions)
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text=l10n("sys_btn_update_yes"), callback_data="sys:update:yes"))
     builder.row(*nav_row(l10n, "sys"))
     await safe_edit(
         query.message,
-        l10n("sys_update_confirm", repo=DEFAULT_REPO),
+        update_versions_text(l10n, info) + "\n\n" + l10n("sys_update_confirm", repo=DEFAULT_REPO),
         builder.as_markup(),
     )
-    await query.answer()
 
 
 @router.callback_query(F.data == "sys:update:yes")
@@ -672,6 +704,8 @@ async def cb_update(query: CallbackQuery, fixer) -> None:
 
     logger.info("Обновление с GitHub: {} — {}", result.message, result.detail)
     if result.changed:
+        close = InlineKeyboardBuilder()
+        close.button(text=l10n("btn_close"), callback_data="close")
         await safe_edit(
             query.message,
             l10n(
@@ -679,6 +713,7 @@ async def cb_update(query: CallbackQuery, fixer) -> None:
                 message=html.escape(result.message),
                 detail=html.escape((result.detail or "")[:400]),
             ),
+            close.as_markup(),
         )
         fixer.request_restart()
         return

@@ -696,10 +696,10 @@ STRINGS = {
     "notif_new_message": (
         '💌 <b>Сообщение от {username}!</b>\n'
         '💬:{text}\n'
-        '\n'
+        '━━━━━━━━━━━━━━━━━━━\n'
         '🎁 <b>Лот:</b> {item}{deal}'
     ),
-    "notif_deal_id_line": '\n🆔 <b>ID сделки:</b> <code>{deal_id}</code>',
+    "notif_deal_id_line": '\n🆔 <b>ID:</b> <code>{deal_id}</code>',
     "notif_payout": (
         '💳 <b>Выплата с баланса</b>\n'
         '\n'
@@ -714,6 +714,16 @@ STRINGS = {
         "━━━━━━━━━━━━━━━━━━━\n"
         "💬 {text}"
     ),
+    "notif_item_expiring_soon_text": (
+        "Ваш товар будет снят с продажи {until} — через {left}.\n\n"
+        "Обновите премиум, чтобы продлить срок выставления"
+    ),
+    "it_btn_renew_premium": "⬆️ Обновить премиум",
+    "nt_item_expiring": "Снимут через сутки",
+    "test_item_expiring_soon": "⏳ Снимут через сутки",
+    "left_hours": "{hours} ч",
+    "left_hours_minutes": "{hours} ч {minutes} мин",
+    "left_minutes": "{minutes} мин",
     "notif_item_expiring_plain": (
         "⏳ <b>Лот скоро снимут с продажи</b>\n"
         "━━━━━━━━━━━━━━━━━━━\n"
@@ -864,6 +874,17 @@ STRINGS = {
     "bk_started_line": '✅ Бэкап от {date} применён',
     "sys_btn_backup": "💾 Бэкап конфигов",
     "sys_btn_update": "⬇️ Обновить с GitHub",
+    "sys_update_checking": "⬇️ Проверяю версию на GitHub…",
+    "sys_update_commit": "<code>{sha}</code> — {subject}",
+    "sys_update_version_new": (
+        "🆕 <b>Доступно обновление:</b> <code>{old}</code> → <code>{new}</code>\n\n"
+        "Сейчас: {current}\n"
+        "На GitHub: {latest}"
+    ),
+    "sys_update_version_latest": "✅ <b>Уже последняя версия</b>\nСейчас: {current}",
+    "sys_update_version_current": "Сейчас: {current}",
+    "sys_update_version_no_github": "⚠️ GitHub не ответил: <code>{error}</code>",
+    "sys_update_version_unknown": "⚠️ Версию не определить: {error}",
     "sys_update_confirm": (
         "Скачать последнюю версию с GitHub (<code>{repo}</code>) и перезапустить Fixer?\n\n"
         "configs/, storage/ и ваши plugins/ не затираются."

@@ -271,18 +271,22 @@ def build_chats_list(fixer, chat_list, page: int, has_next: bool, pinned=()) -> 
     if not visible:
         text += "\n\n" + l10n("chats_empty")
     else:
-        pinned_set = {c.id for c in pinned}
-        for chat in visible:
-            title = chat_kinds.chat_title(chat, fixer.account)
-            if chat.id in pinned_set:
-                title += PIN_MARK
+        def button(chat, title: str) -> InlineKeyboardButton:
             unread = chat.unread_messages_counter or 0
             badge = f" 🔸{unread}" if unread > 0 else ""
-            builder.button(
-                text=f"{title}{badge}",
-                callback_data=f"chat:view:{chat.id}",
-            )
-        builder.adjust(1)
+            return InlineKeyboardButton(text=f"{title}{badge}", callback_data=f"chat:view:{chat.id}")
+
+        # Поддержка и уведомления — одним рядом, короткими подписями.
+        short = {chat_kinds.SUPPORT: chat_kinds.SUPPORT_SHORT, chat_kinds.SYSTEM: chat_kinds.SYSTEM_SHORT}
+        pinned_row = []
+        for chat in pinned:
+            kind = chat_kinds.chat_kind(chat, fixer.account)
+            title = short.get(kind) or chat_kinds.chat_title(chat, fixer.account)
+            pinned_row.append(button(chat, title + PIN_MARK))
+        if pinned_row:
+            builder.row(*pinned_row)
+        for chat in regular:
+            builder.row(button(chat, chat_kinds.chat_title(chat, fixer.account)))
 
         nav = []
         if page > 0:

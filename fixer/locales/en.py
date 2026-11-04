@@ -707,10 +707,10 @@ STRINGS = {
     "notif_new_message": (
         '💌 <b>Message from {username}!</b>\n'
         '💬:{text}\n'
-        '\n'
+        '━━━━━━━━━━━━━━━━━━━\n'
         '🎁 <b>Item:</b> {item}{deal}'
     ),
-    "notif_deal_id_line": '\n🆔 <b>Deal ID:</b> <code>{deal_id}</code>',
+    "notif_deal_id_line": '\n🆔 <b>ID:</b> <code>{deal_id}</code>',
     "notif_payout": (
         '💳 <b>Payout</b>\n'
         '\n'
@@ -725,6 +725,16 @@ STRINGS = {
         "━━━━━━━━━━━━━━━━━━━\n"
         "💬 {text}"
     ),
+    "notif_item_expiring_soon_text": (
+        "Your item will be taken off sale {until} — in {left}.\n\n"
+        "Renew premium to extend the listing period"
+    ),
+    "it_btn_renew_premium": "⬆️ Renew premium",
+    "nt_item_expiring": "Expires in a day",
+    "test_item_expiring_soon": "⏳ Expires in a day",
+    "left_hours": "{hours} h",
+    "left_hours_minutes": "{hours} h {minutes} min",
+    "left_minutes": "{minutes} min",
     "notif_item_expiring_plain": (
         "⏳ <b>Item will be delisted soon</b>\n"
         "━━━━━━━━━━━━━━━━━━━\n"
@@ -873,6 +883,17 @@ STRINGS = {
     "bk_started_line": '✅ Backup from {date} applied',
     "sys_btn_backup": "💾 Config backup",
     "sys_btn_update": "⬇️ Update from GitHub",
+    "sys_update_checking": "⬇️ Checking the version on GitHub…",
+    "sys_update_commit": "<code>{sha}</code> — {subject}",
+    "sys_update_version_new": (
+        "🆕 <b>Update available:</b> <code>{old}</code> → <code>{new}</code>\n\n"
+        "Installed: {current}\n"
+        "On GitHub: {latest}"
+    ),
+    "sys_update_version_latest": "✅ <b>Already up to date</b>\nInstalled: {current}",
+    "sys_update_version_current": "Installed: {current}",
+    "sys_update_version_no_github": "⚠️ GitHub did not respond: <code>{error}</code>",
+    "sys_update_version_unknown": "⚠️ Cannot tell the version: {error}",
     "sys_update_confirm": (
         "Download the latest version from GitHub (<code>{repo}</code>) and restart Fixer?\n\n"
         "configs/, storage/, and your plugins/ are kept."

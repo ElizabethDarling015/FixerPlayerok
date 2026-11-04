@@ -318,6 +318,14 @@ def item_expired_keyboard(l10n, item_id: str) -> InlineKeyboardMarkup:
     ])
 
 
+def item_expiring_keyboard(l10n, item_id: str) -> InlineKeyboardMarkup:
+    """«Лот скоро снимут» (напоминание бота): поднять премиумом (через экран с ценой) или закрыть."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("it_btn_renew_premium"), callback_data=f"it:up:{item_id}"),
+        InlineKeyboardButton(text=l10n("btn_close"), callback_data="close"),
+    ]])
+
+
 def close_keyboard(l10n) -> InlineKeyboardMarkup:
     """Одна кнопка «Закрыть» — удаляет уведомление (поддержка, администрация, площадка)."""
     return InlineKeyboardMarkup(inline_keyboard=[[
@@ -939,7 +947,7 @@ class Notifier:
                     section=_esc(section),
                     item=_esc(item_name),
                     stock=_esc(stocks.left_text(self.fixer, stock) if stock else "?"),
-                ))
+                ), reply_markup=close_keyboard(l10n))
             low = stocks.check_low(self.fixer, stock) if stock else None
             if low is not None and self._toggles.stock_empty:
                 await self._send_all(l10n("notif_stock_low", stock=_esc(stock), left=low),
@@ -1299,7 +1307,7 @@ class Notifier:
                 "notif_deal_problem_resolved",
                 section=_esc(section),
                 deal_id=_esc(deal.id),
-            ))
+            ), reply_markup=close_keyboard(l10n))
 
         elif event_type in (EventTypes.DEAL_CONFIRMED, EventTypes.DEAL_CONFIRMED_AUTOMATICALLY) \
                 and self._toggles.deal_confirmed:
@@ -1337,7 +1345,7 @@ class Notifier:
                 buyer=_esc(buyer),
                 price=_esc(price),
                 chat_id=_esc(deal_chat_id or "—"),
-            ), photo_url=photo)
+            ), photo_url=photo, reply_markup=close_keyboard(l10n))
 
         elif event_type is EventTypes.DEAL_ROLLED_BACK and self._toggles.deal_rolled_back:
             deal = event.deal
@@ -1361,7 +1369,7 @@ class Notifier:
                 "notif_deal_rolled_back",
                 section=_esc(section),
                 item=_esc(item_name),
-            ))
+            ), reply_markup=close_keyboard(l10n))
 
 
         # Отдельное предупреждение (независимо от остальных переключателей): сделка
@@ -1534,6 +1542,24 @@ class Notifier:
             if paused:
                 text += "\n\n" + l10n("notif_stock_empty_paused")
             await self._send_all(text, reply_markup=close_keyboard(l10n))
+
+    async def notify_item_expiring_soon(self, item, until: str, left: str) -> None:
+        """Лот снимут по сроку выставления меньше чем через сутки — как «Лот скоро снимут»
+        от Playerok, с кнопкой «⬆️ Обновить премиум» (через экран с ценой)."""
+        if not self._toggles.item_expiring:
+            return
+        l10n = self.fixer.l10n
+        from ..storefront import section_of
+        price = getattr(item, "price", None)
+        text = l10n(
+            "notif_item_expiring",
+            item=_esc(getattr(item, "name", None) or "?"),
+            section=_esc(section_of(item)),
+            price=f"{_fmt_money(price)} ₽" if price is not None else "—",
+            text=l10n("notif_item_expiring_soon_text", until=_esc(until), left=_esc(left)),
+        )
+        photo = await self._resolve_item_image(item)
+        await self._send_all(text, photo_url=photo, reply_markup=item_expiring_keyboard(l10n, item.id))
 
     async def notify_item_expired(self, item) -> None:
         """Лот снят с продажи по истечении срока — с кнопкой «Выставить заново» (через экран с ценой)."""

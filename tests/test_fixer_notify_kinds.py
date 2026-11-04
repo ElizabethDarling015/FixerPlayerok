@@ -431,9 +431,9 @@ def test_pinned_chats_on_top_and_not_duplicated():
         buyers.append(c)
     page = SimpleNamespace(chats=[buyers[0], system, buyers[1], buyers[2]])
     _, markup = build_chats_list(fixer, page, 0, False, pinned=[support, system])
-    titles = [row[0].text for row in markup.inline_keyboard[:-1]]
-    assert titles == [chat_kinds.SUPPORT_TITLE + " 📌", chat_kinds.SYSTEM_TITLE + " 📌",
-                      "👤 buyer0", "👤 buyer1", "👤 buyer2"]
+    rows = [[b.text for b in row] for row in markup.inline_keyboard[:-1]]
+    # Поддержка и уведомления — одним рядом, короткими подписями.
+    assert rows == [["🛟 Поддержка 📌", "📢 Уведомления 📌"], ["👤 buyer0"], ["👤 buyer1"], ["👤 buyer2"]]
     # На следующих страницах закреплённых нет, и в общем списке они не повторяются.
     _, markup = build_chats_list(fixer, SimpleNamespace(chats=[system, buyers[2]]), 1, False)
     chat_buttons = [b.callback_data for row in markup.inline_keyboard for b in row
@@ -466,7 +466,8 @@ async def test_buyer_message_new_template_without_close():
     body = text.split("</a>", 1)[-1] if "</a>" in text else text
     assert "Сообщение от Solomon3333!" in body
     assert body.index("💬:да помогла") < body.index("🎁 <b>Лот:</b> LightBurn")
-    assert "━━━" not in body and "Ответ на сообщение" not in body
+    assert "💬:да помогла\n━━━━━━━━━━━━━━━━━━━\n🎁 <b>Лот:</b> LightBurn" in body  # прочерк вместо пустой строки
+    assert "\n\n" not in body and "Ответ на сообщение" not in body
     assert "close" not in _callbacks(bot.markups[0])
 
 
@@ -550,7 +551,7 @@ async def test_buyer_message_shows_deal_id_for_search():
     the_chat = chat("pm-1", users=[buyer], deals=[old])
     await notifier.on_event(NewMessageEvent(None, the_chat, msg("сделайте возврат", buyer)))
     text = bot.sent[-1][1]
-    assert text.rstrip().endswith("🆔 <b>ID сделки:</b> <code>1f1d0000-0000-0000-0000-000000000001</code>")
+    assert text.rstrip().endswith("🆔 <b>ID:</b> <code>1f1d0000-0000-0000-0000-000000000001</code>")
 
     # Если сделка этого чата в «Сделках в работе» — показывается она.
     from fixer.deals_in_work import DealsInWork

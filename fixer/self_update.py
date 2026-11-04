@@ -159,6 +159,47 @@ def _update_via_git(root: Path, repo: str, branch: str) -> UpdateResult:
     )
 
 
+@dataclass(frozen=True)
+class VersionInfo:
+    """Версии для экрана «Обновить с GitHub»: установленная и последняя на GitHub.
+
+    Пустые строки — неизвестно (установка не из git или GitHub недоступен: тогда `error`)."""
+
+    current: str = ""
+    current_subject: str = ""
+    latest: str = ""
+    latest_subject: str = ""
+    error: str = ""
+
+    @property
+    def up_to_date(self) -> bool:
+        return bool(self.current) and self.current == self.latest
+
+
+def _subject(root: Path, ref: str) -> str:
+    result = _run(["git", "log", "-1", "--format=%s", ref], root)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def check_versions(root: Path | str | None = None, *, repo: str = DEFAULT_REPO,
+                   branch: str = DEFAULT_BRANCH) -> VersionInfo:
+    """Установленный коммит и последний на GitHub (git fetch, без изменения файлов)."""
+    dest = Path(root) if root is not None else project_root()
+    if not _is_git_checkout(dest):
+        return VersionInfo(error="установка не из git — версию не определить")
+    head = _run(["git", "rev-parse", "HEAD"], dest)
+    current = head.stdout.strip()[:7] if head.returncode == 0 else ""
+    current_subject = _subject(dest, "HEAD") if current else ""
+    _ensure_origin(dest, repo)
+    fetch = _run(["git", "fetch", "--depth", "1", "origin", branch], dest)
+    if fetch.returncode != 0:
+        err = (fetch.stderr or fetch.stdout or "git fetch failed").strip()
+        return VersionInfo(current, current_subject, error=err.splitlines()[-1][:200])
+    latest_ref = _run(["git", "rev-parse", f"origin/{branch}"], dest)
+    latest = latest_ref.stdout.strip()[:7] if latest_ref.returncode == 0 else ""
+    return VersionInfo(current, current_subject, latest, _subject(dest, f"origin/{branch}") if latest else "")
+
+
 def _archive_url(repo: str, branch: str) -> str:
     return f"https://github.com/{repo}/archive/refs/heads/{branch}.tar.gz"
 
