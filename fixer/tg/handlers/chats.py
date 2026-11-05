@@ -448,13 +448,61 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
     return text, builder.as_markup(), photo_urls
 
 
+#: Сколько чатов списка просмотреть, если Playerok не отдал чат по ID.
+CHAT_FALLBACK_SCAN = 48
+
+
+def _find_chat_in_list(account, chat_id: str):
+    """Чат из списка чатов (там другой запрос — без вложенных лотов сделок)."""
+    cursor = None
+    seen = 0
+    while seen < CHAT_FALLBACK_SCAN:
+        page = account.get_chats(count=CHATS_FETCH_CHUNK, after_cursor=cursor)
+        chats = getattr(page, "chats", None) or []
+        for c in chats:
+            if c is not None and c.id == chat_id:
+                return c
+        seen += len(chats)
+        info = getattr(page, "page_info", None)
+        next_cursor = getattr(info, "end_cursor", None)
+        if not chats or not getattr(info, "has_next_page", False) or not next_cursor or next_cursor == cursor:
+            return None
+        cursor = next_cursor
+    return None
+
+
+async def _get_chat_for_view(fixer, chat_id: str, messages):
+    """Чат для экрана переписки. Запрос `chat` у Playerok падает с 404 («не удалось найти
+    запись»), если в чате есть сделка, чей лот уже удалён: вместе с чатом запрашиваются лоты
+    его сделок. Тогда чат берётся из списка чатов, а если его там нет — собеседник
+    восстанавливается по авторам сообщений."""
+    try:
+        chat = await _get_chat(fixer, chat_id)
+        if chat is not None:
+            return chat
+    except Exception as exc:
+        logger.warning("[chats] Playerok не отдал чат {} ({}) — беру его из списка чатов", chat_id, exc)
+    try:
+        chat = await asyncio.to_thread(_find_chat_in_list, fixer.account, chat_id)
+        if chat is not None:
+            return chat
+    except Exception as exc:
+        logger.warning("[chats] Список чатов тоже недоступен: {}", exc)
+    users: list = []
+    for msg in (getattr(messages, "messages", None) or []):
+        user = getattr(msg, "user", None)
+        if user is not None and getattr(user, "id", None) not in {getattr(u, "id", None) for u in users}:
+            users.append(user)
+    return SimpleNamespace(id=chat_id, type=None, users=users, deals=[])
+
+
 async def _render_chat_view(query: CallbackQuery, fixer, chat_id: str, page: int | None) -> None:
-    chat = await _get_chat(fixer, chat_id)
     try:
         messages = await _get_messages(fixer, chat_id)
     except Exception:
         logger.warning("[chats] История чата {} недоступна — показываю без истории", chat_id)
         messages = None
+    chat = await _get_chat_for_view(fixer, chat_id, messages)
     text, markup, photo_urls = build_chat_view(fixer, chat, messages, page)
     await safe_edit(query.message, text, markup)
     # Фото покупателя — отдельными сообщениями с «❌ Закрыть» (кнопка удаляет само фото).
@@ -633,7 +681,7 @@ async def on_chat_mode_message(message: Message, state: FSMContext, fixer) -> No
     if quick is not None:
         command, template = quick
         try:
-            chat = await _get_chat(fixer, chat_id)
+            chat = await _get_chat_for_view(fixer, chat_id, None)
             other = _other_user(fixer, chat)
             username = other.username if other and other.username else "?"
         except Exception:

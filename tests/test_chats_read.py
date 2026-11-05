@@ -147,3 +147,74 @@ def test_chat_photo_sent_once_with_close_button(monkeypatch):
 
     _asyncio.run(ch._render_chat_view(_N(message=Msg()), fixer, "c1", None))
     assert photos == [("https://cdn/a.png", ["close"])]
+
+
+def _chat_view_harness(monkeypatch, get_chat, chats_pages, messages):
+    import asyncio as _asyncio
+    from types import SimpleNamespace as _N
+
+    from fixer.tg.handlers import chats as ch
+    from fixer_helpers import make_fixer as _make_fixer
+
+    fixer = _make_fixer()
+    pages = list(chats_pages)
+
+    def get_chats(count=24, after_cursor=None):
+        if isinstance(pages[0], Exception):
+            raise pages[0]
+        return pages.pop(0)
+
+    fixer.account = _N(id="me-id", profile=None, get_chats=get_chats)
+
+    async def get_messages(fixer_, chat_id):
+        return messages
+
+    monkeypatch.setattr(ch, "_get_chat", get_chat)
+    monkeypatch.setattr(ch, "_get_messages", get_messages)
+    edited = []
+
+    class Msg:
+        async def edit_text(self, text, *a, **k):
+            edited.append(text)
+
+        async def answer_photo(self, *a, **k):
+            pass
+
+    _asyncio.run(ch._render_chat_view(_N(message=Msg()), fixer, "c1", None))
+    return edited
+
+
+def _buyer_msg(text="Добрый день, вхожу"):
+    from types import SimpleNamespace as _N
+    buyer = _N(id="b1", username="tLenggxx", raw_role="USER", role=None)
+    return buyer, _N(id="m1", text=text, user=buyer, created_at="2026-11-05T15:56:05.000Z", event=None,
+                     item=None, images=[], file=None, event_by_user=None, moderator=None, deal=None, buttons=[])
+
+
+def test_chat_view_opens_when_chat_query_404(monkeypatch):
+    """`chat` у Playerok отвечает 404 (удалённый лот в сделке чата) — чат берётся из списка, переписка видна."""
+    from types import SimpleNamespace as _N
+
+    buyer, msg = _buyer_msg()
+    listed = _N(id="c1", type=None, users=[buyer], deals=[])
+
+    async def get_chat(fixer_, chat_id):
+        raise RuntimeError("Не удалось найти в базе данных запись с указанным айди")
+
+    page = _N(chats=[_N(id="other", type=None, users=[], deals=[]), listed],
+              page_info=_N(has_next_page=False, end_cursor=None))
+    edited = _chat_view_harness(monkeypatch, get_chat, [page], _N(messages=[msg]))
+    assert edited and "tLenggxx" in edited[0] and "Добрый день, вхожу" in edited[0]
+
+
+def test_chat_view_opens_without_chat_and_list(monkeypatch):
+    """Ни чата, ни списка — собеседник берётся из авторов сообщений."""
+    from types import SimpleNamespace as _N
+
+    buyer, msg = _buyer_msg()
+
+    async def get_chat(fixer_, chat_id):
+        raise RuntimeError("404")
+
+    edited = _chat_view_harness(monkeypatch, get_chat, [RuntimeError("down")], _N(messages=[msg]))
+    assert edited and "tLenggxx" in edited[0] and "Добрый день, вхожу" in edited[0]
