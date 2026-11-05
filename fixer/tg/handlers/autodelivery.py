@@ -533,13 +533,22 @@ async def cb_add(query: CallbackQuery, fixer, state: FSMContext) -> None:
     await safe_edit(query.message, *_items_prompt(fixer, name))
 
 
-def _items_prompt(fixer, name: str):
+def _items_prompt(fixer, name: str, notice: str | None = None):
+    """Экран пополнения. Обычный склад — остаётся открытым: позиции можно слать по одной
+    подряд, «✅ Готово» — к складу. Бесконечный — одна позиция, «Отмена» — к складу."""
     l10n = fixer.l10n
-    key = "ad_send_infinite" if stocks.is_infinite(fixer, name) else "ad_send_items"
-    return l10n(key, name=html.escape(name)), _back_markup(l10n, f"ad:s:{stock_index(fixer, name)}")
+    back = f"ad:s:{stock_index(fixer, name)}"
+    if stocks.is_infinite(fixer, name):
+        return l10n("ad_send_infinite", name=html.escape(name)), _back_markup(l10n, back)
+    text = l10n("ad_send_items", name=html.escape(name), left=stocks.left_text(fixer, name))
+    if notice:
+        text = notice + "\n\n" + text
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("ad_btn_done"), callback_data=back)]])
+    return text, markup
 
 
-async def _finish_items(message: Message, state: FSMContext, fixer, text: str) -> None:
+async def _finish_items(message: Message, state: FSMContext, fixer, text: str, from_file: bool = False) -> None:
     data = await state.get_data()
     name = data.get("stock")
     l10n = fixer.l10n
@@ -553,16 +562,29 @@ async def _finish_items(message: Message, state: FSMContext, fixer, text: str) -
             await show_in_panel(message, state, with_error(l10n("ad_no_items"), prompt), markup)
             return
         stocks.set_single_item(fixer, name, text)
-        notice = l10n("ad_item_set")
-    else:
+        await show_in_panel(message, state, *build_stock_view(fixer, name, notice=l10n("ad_item_set")))
+        await state.clear()
+        return
+
+    if from_file:
         count = stocks.add_items(fixer, name, text)
-        if not count:
-            prompt, markup = _items_prompt(fixer, name)
-            await show_in_panel(message, state, with_error(l10n("ad_no_items"), prompt), markup)
-            return
+        added = []
+    else:
+        added = stocks.add_message(fixer, name, text)
+        count = len(added)
+    if not count:
+        prompt, markup = _items_prompt(fixer, name)
+        await show_in_panel(message, state, with_error(l10n("ad_no_items"), prompt), markup)
+        return
+    if len(added) == 1:
+        # Одна позиция — показываем её, чтобы было видно: сохранилось всё сообщение целиком.
+        notice = l10n("ad_item_added", number=stocks.size(fixer, name),
+                      value=html.escape(_short(added[0], VALUE_LIMIT)))
+    else:
         notice = l10n("ad_items_added", count=count, left=stocks.left_text(fixer, name))
-    await show_in_panel(message, state, *build_stock_view(fixer, name, notice=notice))
-    await state.clear()
+    # Режим пополнения остаётся: следующую позицию можно прислать сразу.
+    await state.update_data(since=time.time())
+    await show_in_panel(message, state, *_items_prompt(fixer, name, notice))
 
 
 @router.message(StateFilter(AdInput.items), F.document)
@@ -575,7 +597,7 @@ async def on_items_document(message: Message, state: FSMContext, fixer) -> None:
         await show_in_panel(message, state, with_error(fixer.l10n("ad_bad_file"), prompt), markup)
         return
     file = await message.bot.download(message.document)
-    await _finish_items(message, state, fixer, file.read().decode("utf-8", errors="replace"))
+    await _finish_items(message, state, fixer, file.read().decode("utf-8", errors="replace"), from_file=True)
 
 
 @router.message(StateFilter(AdInput.items), F.text)

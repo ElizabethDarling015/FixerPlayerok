@@ -471,16 +471,19 @@ STRINGS = {
     "ad_stock_exists": "Stock \"{name}\" already exists — pick another name.",
     "ad_stock_created": "✅ Stock \"{name}\" created.",
     "ad_send_items": (
-        "➕ <b>Refill stock \"{name}\"</b>\n\n"
-        "Send entries as text or a <code>.txt</code> file.\n"
-        "One line — one entry. Separate multi-line entries (login+password+instructions) "
-        "with a <code>---</code> line."
+        "➕ <b>Refill stock \"{name}\"</b> — now {left}\n\n"
+        "Send an entry as a message: <b>the whole message</b> — all lines and notes — becomes "
+        "one entry, and that is what the buyer gets.\n"
+        "Send entries one by one, then «✅ Done».\n\n"
+        "Several entries in one message — separate them with a <code>---</code> line.\n"
+        "A <code>.txt</code> file — one line = one entry (or blocks separated by <code>---</code>)."
     ),
     "ad_send_infinite": (
         "✏️ <b>Entry of stock \"{name}\"</b>\n\n"
         "Send the text every buyer will get (multi-line is fine). It replaces the current entry."
     ),
     "ad_items_added": "✅ Entries added: <b>{count}</b>. Now in stock: <b>{left}</b>",
+    "ad_item_added": "✅ Entry {number} added:\n<code>{value}</code>",
     "ad_item_set": "✅ Entry saved.",
     "ad_no_items": "The message has no entries.",
     "ad_bad_file": "A .txt text file is needed.",

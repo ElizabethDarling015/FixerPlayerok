@@ -276,8 +276,17 @@ class AutoDeliveryManager:
         :raises KeyError: Для лота не настроен склад.
         :return: Сколько непустых позиций добавлено.
         """
+        return self.add_stock_items(item_name, parse_stock_text(text))
+
+    def add_stock_items(self, item_name: str, items: list[str]) -> int:
+        """
+        Добавляет уже готовые позиции (каждая — строка или многострочный блок) в конец склада.
+
+        :raises KeyError: Для лота не настроен склад.
+        :return: Сколько непустых позиций добавлено.
+        """
         path = self.stock_paths[item_name]
-        new_items = parse_stock_text(text)
+        new_items = [item.strip() for item in items if item and item.strip()]
         if not new_items:
             return 0
         with self._lock:

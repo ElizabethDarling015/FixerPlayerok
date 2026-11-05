@@ -10,7 +10,7 @@ import re
 
 from loguru import logger
 
-from playerokapi.autodelivery import AutoDeliveryManager, parse_stock_text
+from playerokapi.autodelivery import STOCK_DELIMITER, AutoDeliveryManager, parse_stock_text
 
 from .autodelivery_binding import has_fingerprint, match_item, refresh_bindings
 from .settings import STORAGE_DIR, save_autodelivery_config
@@ -136,9 +136,27 @@ def _manager_for(fixer, stock: str) -> AutoDeliveryManager:
 
 
 def add_items(fixer, stock: str, text: str) -> int:
+    """Позиции из файла: построчно или блоками через `---`."""
     count = _manager_for(fixer, stock).add_stock(stock, text)
     after_refill(fixer, stock)
     return count
+
+
+def message_items(text: str) -> list[str]:
+    """Позиции из сообщения: всё сообщение — одна позиция (со всеми строками и пояснениями —
+    его целиком получит покупатель). Несколько позиций одним сообщением — через строку `---`."""
+    if any(line.strip() == STOCK_DELIMITER for line in (text or "").splitlines()):
+        return parse_stock_text(text)
+    return [text.strip()] if text and text.strip() else []
+
+
+def add_message(fixer, stock: str, text: str) -> list[str]:
+    """Пополнение склада сообщением (см. `message_items`). Возвращает добавленные позиции."""
+    items = message_items(text)
+    if items:
+        _manager_for(fixer, stock).add_stock_items(stock, items)
+        after_refill(fixer, stock)
+    return items
 
 
 def set_single_item(fixer, stock: str, text: str) -> None:

@@ -286,3 +286,60 @@ def test_lot_view_binding_and_warnings(tmp_path, monkeypatch):
     assert "включена" in text and "ad:s:0" in _callbacks(markup)
     ad.unbind_item(fixer, lot)
     assert "it-9" not in fixer.autodelivery_config.lots
+
+
+GPT_ENTRY = ("Используйте эти данные чтобы сразу войти на ваш личный аккаунт ЧатГПТ (на почту входить не нужно).\n"
+             "Email - buyer@example.com\n"
+             "Passw - Secret@@\n"
+             "Скажите когда будете входить, чтобы я вам переслал код от двухфакторки.")
+
+
+def test_message_is_one_entry_with_all_lines():
+    assert stocks.message_items(GPT_ENTRY) == [GPT_ENTRY]
+    assert stocks.message_items("  \n ") == []
+    assert stocks.message_items("логин1\nпароль1\n---\nлогин2\nпароль2") == ["логин1\nпароль1", "логин2\nпароль2"]
+
+
+def test_refill_by_messages_stays_open_and_keeps_whole_text(tmp_path):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+
+    fixer, path = _fixer_with_stock(tmp_path, "")
+    state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=1, user_id=1))
+    edits = []
+
+    class Bot:
+        async def edit_message_text(self, text, chat_id, message_id, reply_markup=None):
+            edits.append((text, reply_markup))
+
+    class Panel:
+        chat, message_id = SimpleNamespace(id=1), 7
+
+        async def edit_text(self, text, reply_markup=None):
+            edits.append((text, reply_markup))
+
+    class UserMessage:
+        def __init__(self, text):
+            self.text, self.bot, self.reply_to_message, self.deleted = text, Bot(), None, False
+
+        async def delete(self):
+            self.deleted = True
+
+        async def answer(self, text, reply_markup=None):
+            raise AssertionError("новое сообщение: " + text)
+
+    class Query:
+        data, message = "ad:add:0", Panel()
+
+        async def answer(self, *args, **kwargs):
+            pass
+
+    asyncio.run(ad.cb_add(Query(), fixer, state))
+    asyncio.run(ad.on_items_text(UserMessage(GPT_ENTRY), state, fixer))
+    text, markup = edits[-1]
+    assert text.startswith("✅ Добавлена позиция 1:") and "Passw - Secret@@" in text
+    assert markup.inline_keyboard[0][0].callback_data == "ad:s:0"  # «✅ Готово»
+    assert asyncio.run(state.get_state()) is not None                 # можно слать следующую
+    asyncio.run(ad.on_items_text(UserMessage("второй аккаунт\nпароль"), state, fixer))
+    assert stocks.read_items(fixer, "Gemini") == [GPT_ENTRY, "второй аккаунт\nпароль"]
