@@ -107,7 +107,7 @@ def setup_chat_mode_guard(dispatcher) -> None:
 # Запросы к Playerok (в потоке, чтобы не блокировать event loop)
 # ----------------------------------------------------------------------
 
-def collect_regular_chats(account, skip_ids, need: int) -> tuple[list, bool]:
+def collect_regular_chats(account, skip_ids, need: int, skipped: dict | None = None) -> tuple[list, bool]:
     """Первые `need` чатов без закреплённых (`skip_ids`) в порядке Playerok.
 
     Возвращает (чаты, есть_ли_ещё). Раньше страница = 6 чатов от Playerok минус закреплённые,
@@ -119,7 +119,11 @@ def collect_regular_chats(account, skip_ids, need: int) -> tuple[list, bool]:
     for _ in range(CHATS_FETCH_MAX_REQUESTS):
         page = account.get_chats(count=CHATS_FETCH_CHUNK, after_cursor=cursor)
         for c in (getattr(page, "chats", None) or []):
-            if c is None or c.id in skip_ids or c.id in seen:
+            if c is None or c.id in seen:
+                continue
+            if c.id in skip_ids:
+                if skipped is not None:
+                    skipped[c.id] = c
                 continue
             seen.add(c.id)
             found.append(c)
@@ -134,10 +138,10 @@ def collect_regular_chats(account, skip_ids, need: int) -> tuple[list, bool]:
     return found[:need], len(found) > need
 
 
-async def _get_chats_page(fixer, page: int, skip_ids) -> tuple[list, bool]:
+async def _get_chats_page(fixer, page: int, skip_ids, skipped: dict | None = None) -> tuple[list, bool]:
     """Чаты страницы `page` (по `CHATS_PER_PAGE` без закреплённых) и есть ли следующая."""
     need = (page + 1) * CHATS_PER_PAGE
-    chats, has_more = await asyncio.to_thread(collect_regular_chats, fixer.account, set(skip_ids), need)
+    chats, has_more = await asyncio.to_thread(collect_regular_chats, fixer.account, set(skip_ids), need, skipped)
     return chats[page * CHATS_PER_PAGE:need], has_more
 
 async def _get_chat(fixer, chat_id):
@@ -471,17 +475,42 @@ def _find_chat_in_list(account, chat_id: str):
     return None
 
 
-async def _get_chat_for_view(fixer, chat_id: str, messages):
+#: Чаты, которые Playerok не отдаёт запросом `chat` (404) — повторно не запрашиваем.
+_BROKEN_CHATS: set[str] = set()
+
+
+def _pinned_stub(chat_id: str, unread=None):
+    """Поддержка/уведомления без запроса: вид чата узнаётся по ID из профиля."""
+    return SimpleNamespace(id=chat_id, type=None, users=[], deals=[], unread_messages_counter=unread)
+
+
+async def _try_get_chat(fixer, chat_id: str):
+    """Запрос `chat` или `None`, если Playerok его не отдаёт (такие чаты запоминаются)."""
+    if chat_id in _BROKEN_CHATS:
+        return None
+    try:
+        return await _get_chat(fixer, chat_id)
+    except RequestPlayerokError as exc:
+        _BROKEN_CHATS.add(chat_id)
+        logger.warning("[chats] Playerok не отдал чат {} ({}) — дальше без этого запроса", chat_id, exc)
+    except Exception as exc:
+        logger.warning("[chats] Чат {} не загрузился: {}", chat_id, exc)
+    return None
+
+
+async def _get_chat_for_view(fixer, chat_id: str, messages, chat=None):
     """Чат для экрана переписки. Запрос `chat` у Playerok падает с 404 («не удалось найти
     запись»), если в чате есть сделка, чей лот уже удалён: вместе с чатом запрашиваются лоты
-    его сделок. Тогда чат берётся из списка чатов, а если его там нет — собеседник
-    восстанавливается по авторам сообщений."""
-    try:
-        chat = await _get_chat(fixer, chat_id)
-        if chat is not None:
-            return chat
-    except Exception as exc:
-        logger.warning("[chats] Playerok не отдал чат {} ({}) — беру его из списка чатов", chat_id, exc)
+    его сделок. У чата уведомлений таких сделок полно. Тогда чат берётся из списка чатов,
+    а если его там нет — собеседник восстанавливается по авторам сообщений.
+
+    Поддержке и уведомлениям сам чат не нужен (собеседника нет, вид — по ID из профиля)."""
+    if chat_id in pinned_chat_ids(fixer):
+        return _pinned_stub(chat_id)
+    if chat is None:
+        chat = await _try_get_chat(fixer, chat_id)
+    if chat is not None:
+        return chat
     try:
         chat = await asyncio.to_thread(_find_chat_in_list, fixer.account, chat_id)
         if chat is not None:
@@ -497,12 +526,21 @@ async def _get_chat_for_view(fixer, chat_id: str, messages):
 
 
 async def _render_chat_view(query: CallbackQuery, fixer, chat_id: str, page: int | None) -> None:
-    try:
-        messages = await _get_messages(fixer, chat_id)
-    except Exception:
-        logger.warning("[chats] История чата {} недоступна — показываю без истории", chat_id)
-        messages = None
-    chat = await _get_chat_for_view(fixer, chat_id, messages)
+    async def load_messages():
+        try:
+            return await _get_messages(fixer, chat_id)
+        except Exception:
+            logger.warning("[chats] История чата {} недоступна — показываю без истории", chat_id)
+            return None
+
+    async def load_chat():
+        if chat_id in pinned_chat_ids(fixer):
+            return None
+        return await _try_get_chat(fixer, chat_id)
+
+    # Сообщения и чат — параллельно: раньше экран ждал два запроса подряд.
+    messages, chat = await asyncio.gather(load_messages(), load_chat())
+    chat = await _get_chat_for_view(fixer, chat_id, messages, chat)
     text, markup, photo_urls = build_chat_view(fixer, chat, messages, page)
     await safe_edit(query.message, text, markup)
     # Фото покупателя — отдельными сообщениями с «❌ Закрыть» (кнопка удаляет само фото).
@@ -525,18 +563,16 @@ async def cb_chats_list(query: CallbackQuery, fixer) -> None:
     await _safe_answer(query)
     page = int(query.data.split(":", 1)[1]) if ":" in query.data else 0
     try:
-        chats, has_next = await _get_chats_page(fixer, page, pinned_chat_ids(fixer))
+        seen_pinned: dict = {}
+        chats, has_next = await _get_chats_page(fixer, page, pinned_chat_ids(fixer), seen_pinned)
         chat_list = SimpleNamespace(chats=chats)
         pinned = []
         if page == 0:
+            # Поддержка и уведомления: из того же списка чатов (с бейджем непрочитанных),
+            # а если их там нет — кнопка всё равно есть. Отдельный запрос `chat` здесь не нужен:
+            # у уведомлений он падает с 404, и кнопка «Уведомления» пропадала.
             for chat_id in pinned_chat_ids(fixer):
-                try:
-                    pinned_chat = await _get_chat(fixer, chat_id)
-                except Exception:
-                    logger.debug("[chats] Закреплённый чат {} не загрузился", chat_id)
-                    continue
-                if pinned_chat is not None:
-                    pinned.append(pinned_chat)
+                pinned.append(seen_pinned.get(chat_id) or _pinned_stub(chat_id))
         text, markup = build_chats_list(fixer, chat_list, page, has_next, pinned)
         await safe_edit(query.message, text, markup)
     except Exception:

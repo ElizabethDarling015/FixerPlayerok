@@ -218,3 +218,98 @@ def test_chat_view_opens_without_chat_and_list(monkeypatch):
 
     edited = _chat_view_harness(monkeypatch, get_chat, [RuntimeError("down")], _N(messages=[msg]))
     assert edited and "tLenggxx" in edited[0] and "Добрый день, вхожу" in edited[0]
+
+
+def test_pinned_chats_listed_without_chat_query(monkeypatch):
+    """Поддержка и уведомления в списке без запроса `chat` (у уведомлений он падает с 404)."""
+    import asyncio as _asyncio
+    from types import SimpleNamespace as _N
+
+    from fixer.tg.handlers import chats as ch
+    from fixer_helpers import make_fixer as _make_fixer
+
+    fixer = _make_fixer()
+    profile = _N(support_chat_id="sup", system_chat_id="sys")
+    support = _N(id="sup", type=None, users=[], deals=[], unread_messages_counter=2)
+    buyer = _N(id="c1", type=None, users=[_N(id="b1", username="tLenggxx", raw_role="USER", role=None)],
+               deals=[], unread_messages_counter=0)
+    page = _N(chats=[support, buyer], page_info=_N(has_next_page=False, end_cursor=None))
+    fixer.account = _N(id="me-id", profile=profile, get_chats=lambda count=24, after_cursor=None: page)
+
+    async def get_chat(fixer_, chat_id):
+        raise AssertionError("запрос chat для закреплённых не нужен")
+
+    monkeypatch.setattr(ch, "_get_chat", get_chat)
+    edited = []
+
+    class Msg:
+        async def edit_text(self, text, reply_markup=None, **k):
+            edited.append([b.text for row in reply_markup.inline_keyboard for b in row])
+
+    class Query:
+        data = "chats"
+        message = Msg()
+
+        async def answer(self, *a, **k):
+            pass
+
+    _asyncio.run(ch.cb_chats_list(Query(), fixer))
+    buttons = edited[0]
+    assert any("🔸2" in b for b in buttons)  # поддержка — из списка, с непрочитанными
+    assert len([b for b in buttons if "📌" in b]) == 2  # уведомлений в списке нет, но кнопка есть
+    assert any("tLenggxx" in b for b in buttons)
+
+
+def test_notifications_chat_opens_without_chat_query(monkeypatch):
+    """Чат уведомлений открывается одним запросом сообщений, без `chat` и без перебора списка."""
+    from types import SimpleNamespace as _N
+
+    from fixer.tg.handlers import chats as ch
+    from fixer_helpers import make_fixer as _make_fixer
+
+    fixer = _make_fixer()
+    fixer.account = _N(id="me-id", profile=_N(support_chat_id="sup", system_chat_id="sys"),
+                       get_chats=lambda **k: (_ for _ in ()).throw(AssertionError("список не нужен")))
+
+    async def get_chat(fixer_, chat_id):
+        raise AssertionError("запрос chat не нужен")
+
+    msg = _N(id="m1", text="Сделка завершена", user=None, created_at="2026-11-05T15:56:05.000Z", event=None,
+             item=None, images=[], file=None, event_by_user=None, moderator=None, deal=None, buttons=[])
+
+    async def get_messages(fixer_, chat_id):
+        return _N(messages=[msg])
+
+    monkeypatch.setattr(ch, "_get_chat", get_chat)
+    monkeypatch.setattr(ch, "_get_messages", get_messages)
+    edited = []
+
+    class Msg:
+        async def edit_text(self, text, *a, **k):
+            edited.append(text)
+
+    import asyncio as _asyncio
+    _asyncio.run(ch._render_chat_view(_N(message=Msg()), fixer, "sys", None))
+    assert "Сделка завершена" in edited[0] and "Уведомления" in edited[0]
+
+
+def test_broken_chat_requested_once(monkeypatch):
+    """Чат, который Playerok не отдаёт (404), второй раз не запрашивается."""
+    import asyncio as _asyncio
+    from types import SimpleNamespace as _N
+
+    from fixer.tg.handlers import chats as ch
+    from playerokapi.common.exceptions import RequestPlayerokError
+
+    calls = []
+
+    async def get_chat(fixer_, chat_id):
+        calls.append(chat_id)
+        raise RequestPlayerokError(_N(status_code=404, text="", json=lambda: {"errors": [{"message": "нет"}]}))
+
+    monkeypatch.setattr(ch, "_get_chat", get_chat)
+    monkeypatch.setattr(ch, "_BROKEN_CHATS", set())
+    fixer = _N()
+    assert _asyncio.run(ch._try_get_chat(fixer, "x")) is None
+    assert _asyncio.run(ch._try_get_chat(fixer, "x")) is None
+    assert calls == ["x"]
