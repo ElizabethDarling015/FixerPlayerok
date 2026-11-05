@@ -182,8 +182,13 @@ def test_reviews_polled_every_five_minutes():
     assert len(asked) == 2
 
 
-def test_old_default_delay_raised_to_fifteen():
-    from fixer.settings import PlayerokSettings
-    assert PlayerokSettings(cookies="token=x", requests_delay=5.0).requests_delay == 15.0
-    assert PlayerokSettings(cookies="token=x").requests_delay == 15.0
-    assert PlayerokSettings(cookies="token=x", requests_delay=8).requests_delay == 8
+def test_settings_saved_without_defaults(tmp_path):
+    """Сохранение настроек не «замораживает» умолчания: новое умолчание дойдёт после обновления."""
+    from fixer.settings import MainSettings, load_main_settings, save_main_settings
+    settings = MainSettings.model_validate({"playerok": {"cookies": "token=x"}, "modules": {"digest": False}})
+    path = tmp_path / "main.toml"
+    save_main_settings(settings, str(path))
+    raw = path.read_text(encoding="utf-8")
+    assert "requests_delay" not in raw and "digest = false" in raw and 'cookies = "token=x"' in raw
+    loaded = load_main_settings(str(path))
+    assert loaded.playerok.requests_delay == 15.0 and loaded.modules.digest is False

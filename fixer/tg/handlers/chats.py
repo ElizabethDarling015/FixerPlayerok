@@ -42,6 +42,8 @@ CHATS_FETCH_MAX_REQUESTS = 10
 PIN_MARK = " 📌"
 MESSAGES_LIMIT = 24      # серверный лимит chatMessages — не более 24 за запрос
 MESSAGES_PER_PAGE = 8
+#: Прочерк между сообщениями в окне чата.
+CHAT_SEPARATOR = "━━━━━━━━━━━━━━━━━━━━"
 QUICK_PREFIX = "!!"
 #: Сколько секунд ждать ответа Playerok на «Прочитано» до перехода в фоновое ожидание.
 #: Дольше тянуть нельзя: Telegram перестаёт принимать ответ на нажатие кнопки
@@ -78,14 +80,20 @@ class ChatReply(StatesGroup):
     message = State()
 
 
+#: Кнопки внутри открытого чата («Прочитано», «Обновить», листание): режим диалога не прерывают.
+_IN_CHAT_PREFIXES = ("chat:read:", "chat:view:", "chat:page:")
+
+
 class ChatModeGuard(BaseMiddleware):
-    """Любое нажатие inline-кнопки сбрасывает режим «живой диалог»."""
+    """Режим «живой диалог» заканчивается, когда вы уходите из чата: любая кнопка, кроме
+    кнопок самого чата и «Закрыть» под уведомлениями."""
 
     async def __call__(self, handler, event: CallbackQuery, data: dict):
         state: FSMContext = data["state"]
         current = await state.get_state()
-        # «Закрыть» лишь удаляет служебное сообщение — диалог из-за этого не прерываем.
-        if current is not None and current.startswith("ChatReply:") and event.data != "close":
+        data_ = event.data or ""
+        keep = data_ == "close" or data_.startswith(_IN_CHAT_PREFIXES)
+        if current is not None and current.startswith("ChatReply:") and not keep:
             await state.clear()
             logger.debug("[chats] Режим живого диалога завершён (навигация: {})", event.data)
         return await handler(event, data)
@@ -198,19 +206,45 @@ def _other_user(fixer, chat):
     отсюда «Bez Limit» вместо чата уведомлений."""
     return chat_kinds.counterpart(chat, getattr(fixer.account, "id", None))
 
+def is_quick_command(text: str | None) -> bool:
+    """Сообщение продавца начинается с ``!!`` — это быстрая команда (известная или нет)."""
+    return bool(text) and text.strip().startswith(QUICK_PREFIX)
+
+
 def _match_quick_command(fixer, text: str) -> tuple[str, str] | None:
-    """Распознаёт быструю команду продавца: текст начинается с ``!!``, а после
-    маркера идёт имя команды автоответчика (без ведущих ``!``, регистр не важен).
+    """Распознаёт быструю команду продавца: текст начинается с ``!!``, после маркера (пробелы
+    не важны) — имя команды автоответчика без ведущих ``!``, регистр не важен. После имени
+    может идти пояснение через пробел («!!цена на аккаунт»), но не продолжение слова
+    («!!приветик» — не «!!привет»). Если подходят несколько — самая длинная.
     Возвращает ``(команда, шаблон_ответа)`` или ``None``."""
-    stripped = text.strip()
-    if not stripped.startswith(QUICK_PREFIX):
+    if not is_quick_command(text):
         return None
-    rest = stripped[len(QUICK_PREFIX):].lower()
+    rest = " ".join(text.strip()[len(QUICK_PREFIX):].split()).lower()
+    best = None
     for command, response in fixer.autoresponse_config.commands.items():
-        name = command.lstrip("!").strip().lower()
-        if name and rest.startswith(name):
-            return command, response
-    return None
+        name = " ".join(command.lstrip("!").split()).lower()
+        if name and (rest == name or rest.startswith(name + " ")):
+            if best is None or len(name) > len(best[2]):
+                best = (command, response, name)
+    return (best[0], best[1]) if best else None
+
+
+def quick_commands_list(fixer) -> str:
+    """«!!привет, !!цена» — для подсказки при опечатке в команде."""
+    names = ["!!" + " ".join(c.lstrip("!").split()) for c in fixer.autoresponse_config.commands]
+    return ", ".join(html.escape(n) for n in sorted(names, key=str.lower)) or "—"
+
+
+async def reject_unknown_command(message, fixer) -> None:
+    """«!!…» без такой команды: покупателю ничего не уходит — 🤷 и подсказка со списком."""
+    from ..reactions import WRONG_CHAT, _mark
+    await _mark(message, WRONG_CHAT)
+    builder = InlineKeyboardBuilder()
+    builder.button(text=fixer.l10n("btn_close"), callback_data="close")
+    with suppress(Exception):
+        await message.reply(fixer.l10n("quick_unknown", text=html.escape(message.text.strip()[:60]),
+                                       commands=quick_commands_list(fixer)),
+                            reply_markup=builder.as_markup())
 
 
 def _format_quick_response(template: str, username: str, chat_id: str) -> str:
@@ -309,16 +343,17 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
     username = other.username if other and other.username else "Unknown"
 
     if kind == chat_kinds.PM:
-        text = l10n("chats_view_title", username=html.escape(username))
+        header = l10n("chats_view_title", username=html.escape(username))
     else:
         title = chat_kinds.SUPPORT_TITLE if kind == chat_kinds.SUPPORT else chat_kinds.SYSTEM_TITLE
-        text = f"💬 <b>{html.escape(title)}</b>\n\n"
+        header = f"💬 <b>{html.escape(title)}</b>"
 
     photo_urls: list[str] = []
+    #: Блоки экрана: сообщения (или строка «нет сообщений»); между ними — только прочерки.
+    blocks: list[str] = []
 
     if messages is None:
-        text += "\n<i>⚠️ История недоступна (Playerok ограничил запрос).</i>"
-        text += "\n<i>Режим ответа работает — пишите сюда или жмите «Ответить».</i>"
+        blocks.append("<i>⚠️ История недоступна (Playerok ограничил запрос).</i>")
         chunk: list = []
         pages = 1
         page = 0
@@ -336,9 +371,9 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
 
     if not chunk:
         if messages is not None:
-            text += "\n<i>Сообщений пока нет.</i>"
+            blocks.append("<i>Сообщений пока нет.</i>")
     else:
-        for i, msg in enumerate(chunk):
+        for msg in chunk:
             time_str = _fmt_time(msg.created_at)
 
             if msg.text and msg.text in _SYSTEM_MARKERS:
@@ -373,28 +408,26 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
                 lot_name = html.escape(getattr(lot, "name", None) or lot_slug)
                 msg_text += f'\n🛍 <b>{lot_name}</b>\n<a href="{lot_url}"><code>{lot_url}</code></a>'
 
-            # Разделитель между блоками сообщений.
-            if i > 0:
-                text += "\n━━━━━━━━━━━━━━━━━━━━\n"
-
             if msg.user and msg.user.id == account_id:
-                text += f"👤 <b>Вы</b> ({time_str}):\n{msg_text}\n"
+                blocks.append(f"👤 <b>Вы</b> ({time_str}):\n{msg_text}")
             elif chat_kinds.staff_event(msg):
-                text += f"{msg_text} ({time_str})\n"
+                blocks.append(f"{msg_text} ({time_str})")
             elif chat_kinds.is_staff_message(msg):
                 sender = html.escape(chat_kinds.staff_display_name(msg))
-                text += f"🛟 <b>{sender}</b> ({time_str}):\n{msg_text}\n"
+                blocks.append(f"🛟 <b>{sender}</b> ({time_str}):\n{msg_text}")
             elif msg.user is None and kind != chat_kinds.PM:
                 sender = chat_kinds.SUPPORT_BOT if kind == chat_kinds.SUPPORT else chat_kinds.SYSTEM_SENDER
-                text += f"<b>{html.escape(sender)}</b> ({time_str}):\n{msg_text}\n"
+                blocks.append(f"<b>{html.escape(sender)}</b> ({time_str}):\n{msg_text}")
             else:
                 sender = html.escape(msg.user.username) if msg.user and msg.user.username else html.escape(username)
-                text += f"🛒 <b>{sender}</b> ({time_str}):\n{msg_text}\n"
+                blocks.append(f"🛒 <b>{sender}</b> ({time_str}):\n{msg_text}")
 
+    footer = []
     if pages > 1:
-        text += f"\n<i>📄 Стр. {page + 1}/{pages}</i>"
-    text += "\n<i>💬 Пишите сюда или отправьте фото — всё уйдёт покупателю, пока открыт этот чат.</i>"
-    text += "\n<i>Любая кнопка навигации завершает режим диалога.</i>"
+        footer.append(f"<i>📄 Стр. {page + 1}/{pages}</i>")
+    footer.append(l10n("chats_hint"))
+    separator = "\n" + CHAT_SEPARATOR + "\n"
+    text = header + "\n" + separator.join(blocks) + separator + "\n".join(footer)
 
     builder = InlineKeyboardBuilder()
     if pages > 1:
@@ -405,7 +438,6 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
             row.append(InlineKeyboardButton(text=l10n("chats_btn_newer"), callback_data=f"chat:page:{chat.id}:{page + 1}"))
         builder.row(*row)
     builder.row(
-        InlineKeyboardButton(text=l10n("chats_btn_reply"), callback_data=f"chat:reply:{chat.id}"),
         InlineKeyboardButton(text=l10n("chats_btn_read"), callback_data=f"chat:read:{chat.id}"),
         InlineKeyboardButton(text=l10n("chats_btn_refresh"), callback_data=f"chat:view:{chat.id}"),
     )
@@ -560,31 +592,6 @@ async def _finish_slow_read(task, note, started, chat_id, l10n, first_line, mark
     with suppress(Exception):
         await note.edit_text(f"{first_line}\n{second_line}", reply_markup=markup)
 
-@router.callback_query(F.data.startswith("chat:reply:"))
-async def cb_chat_reply(query: CallbackQuery, fixer, state: FSMContext) -> None:
-    """Явный вход в режим живого диалога."""
-    if not await _require_online(fixer, query):
-        return
-    await _safe_answer(query)
-    chat_id = query.data.split(":", 2)[2]
-    try:
-        chat = await _get_chat(fixer, chat_id)
-    except Exception:
-        logger.exception("Ошибка при открытии чата {}", chat_id)
-        return
-    other = _other_user(fixer, chat)
-    username = other.username if other and other.username else "Unknown"
-
-    await state.set_state(ChatReply.message)
-    await state.update_data(chat_id=chat_id)
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text=fixer.l10n("chats_btn_cancel"), callback_data=f"chat:view:{chat_id}")
-    await query.message.answer(
-        fixer.l10n("chats_enter_text", username=html.escape(username)),
-        reply_markup=kb.as_markup(),
-    )
-
 @router.message(ChatReply.message, F.photo)
 async def on_chat_mode_photo(message: Message, state: FSMContext, fixer) -> None:
     """Фото в режиме диалога уходит покупателю как изображение."""
@@ -620,6 +627,9 @@ async def on_chat_mode_message(message: Message, state: FSMContext, fixer) -> No
         return
     text_to_send = message.text
     quick = _match_quick_command(fixer, message.text)
+    if quick is None and is_quick_command(message.text):
+        await reject_unknown_command(message, fixer)
+        return
     if quick is not None:
         command, template = quick
         try:

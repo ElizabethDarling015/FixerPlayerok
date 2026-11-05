@@ -8,8 +8,12 @@ STRINGS = {
     "btn_home": "🏠 Главное меню",
     "btn_chats": "💬 Чаты с покупателями",
     "chats_empty": "Нет активных чатов.",
-    "chats_view_title": "💬 <b>Чат с {username}</b>\n\n",
-    "chats_btn_reply": "✏️ Ответить в чат",
+    "chats_view_title": "💬 <b>Чат с {username}</b>",
+    "chats_hint": "<i>💬 Сообщение/фото уходит покупателю.</i>",
+    "quick_unknown": (
+        "⚠️ Команды «{text}» нет — покупателю ничего не отправлено.\n"
+        "Есть: {commands}"
+    ),
     "chats_title": "💬 <b>Чаты с покупателями</b>\n\nСписок чатов (обновлено при нажатии):",
     "chats_btn_prev_page": "⬅️ Назад",
     "chats_btn_next_page": "➡️ Далее",
@@ -17,8 +21,6 @@ STRINGS = {
     "chats_btn_newer": "⬇️ Новые",
     "chats_btn_read": "✅ Прочитано",
     "chats_btn_refresh": "🔄 Обновить",
-    "chats_btn_cancel": "✖️ Завершить диалог",
-    "chats_enter_text": "✏️ Живой диалог с <b>{username}</b>.\nПишите сообщение или отправьте фото — всё уйдёт в чат покупателю.\nЛюбая кнопка — выход из режима.",
     "chats_read_done": "✅ Чат отмечен прочитанным.",
     "chats_read_failed": "⚠️ Не удалось отметить чат прочитанным, см. лог.",
     "chats_read_slow": "⚠️ Playerok не ответил вовремя (за {seconds} с), жду ответа…",

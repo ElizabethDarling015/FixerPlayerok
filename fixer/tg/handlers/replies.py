@@ -14,7 +14,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from loguru import logger
 from ..reactions import deliver, precheck
-from .chats import _format_quick_response, _match_quick_command, _other_user
+from .chats import _format_quick_response, _match_quick_command, _other_user, is_quick_command, reject_unknown_command
 
 router = Router(name="replies")
 
@@ -53,6 +53,9 @@ async def on_reply(message: Message, state: FSMContext, fixer, notifier) -> None
     # Быстрые команды продавца: !!команда → шаблонный текст автоответчика
     text_to_send = message.text
     quick = _match_quick_command(fixer, message.text)
+    if quick is None and is_quick_command(message.text):
+        await reject_unknown_command(message, fixer)
+        return
     if quick is not None:
         command, template = quick
         try:

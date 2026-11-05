@@ -563,3 +563,43 @@ async def test_buyer_message_shows_deal_id_for_search():
     await notifier.on_event(NewMessageEvent(None, the_chat, msg("ну что?", buyer)))
     text = bot.sent[-1][1]
     assert "<code>1f1d6faf-6864-6a00-726e-34195bd780d6</code>" in text and "000000000001" not in text
+
+
+def test_chat_view_only_separators_and_short_hint():
+    from fixer.tg.handlers.chats import build_chat_view
+    fixer = make_fixer()
+    me, buyer = user("me-id", "seller"), user("b", "buyer1")
+    the_chat = chat("pm-1", type_=ChatTypes.PM, users=[me, buyer])
+
+    def m(text, author, at):
+        return SimpleNamespace(text=text, user=author, created_at=at, images=[], file=None, event=None,
+                               event_by_user=None, moderator=None, item=None, buttons=[])
+
+    history = SimpleNamespace(messages=[m("привет", buyer, "2026-11-05T05:00:00Z"),
+                                        m("здравствуйте", me, "2026-11-05T05:01:00Z")])
+    text, markup, _ = build_chat_view(fixer, the_chat, history, None)
+    assert "\n\n" not in text
+    assert text.endswith("━━━━━━━━━━━━━━━━━━━━\n<i>💬 Сообщение/фото уходит покупателю.</i>")
+    assert text.count("━━━━━━━━━━━━━━━━━━━━") == 2  # между сообщениями и перед подсказкой
+    callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert not any(cb.startswith("chat:reply:") for cb in callbacks)
+
+
+async def test_dialog_mode_survives_in_chat_buttons_and_ends_on_leaving():
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from fixer.tg.handlers.chats import ChatModeGuard, ChatReply
+
+    state = FSMContext(MemoryStorage(), StorageKey(bot_id=1, chat_id=1, user_id=1))
+    guard = ChatModeGuard()
+
+    async def handler(event, data):
+        return None
+
+    await state.set_state(ChatReply.message)
+    for data in ("chat:read:pm-1", "chat:page:pm-1:0", "chat:view:pm-1", "close"):
+        await guard(handler, SimpleNamespace(data=data), {"state": state})
+        assert await state.get_state() == ChatReply.message.state, data
+    await guard(handler, SimpleNamespace(data="chats"), {"state": state})
+    assert await state.get_state() is None

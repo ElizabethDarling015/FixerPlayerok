@@ -48,14 +48,6 @@ class PlayerokSettings(BaseModel):
     requests_timeout: float = Field(default=30.0, gt=0)
 
 
-    @field_validator("requests_delay")
-    @classmethod
-    def _old_default_delay(cls, value: float) -> float:
-        # 5 с — прежнее значение по умолчанию: его записывало в main.toml любое сохранение
-        # настроек, хотя никто его не выбирал. Поднимаем до нового (15 с); другое значение,
-        # вписанное вручную, не трогаем.
-        return 15.0 if value == 5.0 else value
-
     @field_validator("cookies")
     @classmethod
     def _cookies_must_contain_token(cls, value: str) -> str:
@@ -502,8 +494,12 @@ def load_blacklist_config(path: str = BLACKLIST_CONFIG) -> BlacklistConfig:
 
 
 def save_main_settings(settings: MainSettings, path: str = MAIN_CONFIG) -> None:
-    """Сохраняет главный конфиг обратно в TOML (используется ПУ при переключении настроек)."""
-    _save_config(settings, path, exclude_none=True)
+    """Сохраняет главный конфиг обратно в TOML (используется ПУ при переключении настроек).
+
+    Пишутся только значения, отличные от значений по умолчанию: иначе любое сохранение
+    «замораживало» в файле все умолчания, и новые умолчания после обновления бота до вас
+    не доходили (так в main.toml оставался прежний `requests_delay = 5`)."""
+    _save_config(settings, path, exclude_none=True, exclude_defaults=True)
 
 
 def save_autoresponse_config(config: AutoResponseConfig, path: str = AUTORESPONSE_CONFIG) -> None:

@@ -8,8 +8,12 @@ STRINGS = {
     "btn_home": "🏠 Main menu",
     "btn_chats": "💬 Buyer chats",
     "chats_empty": "No active chats.",
-    "chats_view_title": "💬 <b>Chat with {username}</b>\n\n",
-    "chats_btn_reply": "✏️ Reply to chat",
+    "chats_view_title": "💬 <b>Chat with {username}</b>",
+    "chats_hint": "<i>💬 Messages/photos go to the buyer.</i>",
+    "quick_unknown": (
+        "⚠️ No command «{text}» — nothing was sent to the buyer.\n"
+        "Available: {commands}"
+    ),
     "chats_title": "💬 <b>Buyer chats</b>\n\nChat list (refreshed on tap):",
     "chats_btn_prev_page": "⬅️ Prev",
     "chats_btn_next_page": "➡️ Next",
@@ -17,8 +21,6 @@ STRINGS = {
     "chats_btn_newer": "⬇️ Newer",
     "chats_btn_read": "✅ Mark read",
     "chats_btn_refresh": "🔄 Refresh",
-    "chats_btn_cancel": "✖️ End dialog",
-    "chats_enter_text": "✏️ Live dialog with <b>{username}</b>.\nType a message or send a photo — it goes to the buyer's chat.\nAny button exits the mode.",
     "chats_read_done": "✅ Chat marked as read.",
     "chats_read_failed": "⚠️ Failed to mark chat as read, see log.",
     "chats_read_slow": "⚠️ Playerok did not respond in time ({seconds} s), waiting…",
