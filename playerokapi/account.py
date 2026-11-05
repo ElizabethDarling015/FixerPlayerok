@@ -1411,11 +1411,31 @@ class Account:
         data = self._query("createPayout", {"input": input_data})
         return parser.payout(data.get("createPayout"))
 
-    def create_payment_url(self, value: int, provider_id: str, **extra_input) -> str | None:
-        """Создаёт URL пополнения баланса (`createPaymentURL`)."""
-        input_data = {"value": value, "providerId": provider_id, **extra_input}
+    def get_deposit_providers(self) -> list[types.TransactionProvider]:
+        """Способы пополнения баланса (как страница «Пополнить» на сайте), с лимитами `min_in`/`max_in`.
+
+        Внутренний «Баланс» (``LOCAL``) в список не входит.
+        """
+        data = self._persisted_query("transactionProviders",
+                                     {"filter": {"direction": "IN", "transactionForm": "BALANCE"}})
+        providers = (parser.transaction_provider(x) for x in data.get("transactionProviders") or [])
+        return [p for p in providers if p and p.id and p.id != "LOCAL"]
+
+    def create_payment_url(self, value: int, provider: str, payment_method_id: str | None = None) -> str | None:
+        """Создаёт платёж на пополнение баланса (`createPaymentURL`) — тем же запросом, что сайт.
+
+        :param value: сумма пополнения в рублях (целое; комиссию шлюз добавит сверху).
+        :param provider: способ: ``SBP``, ``BANK_CARD_RU``, ``CRYPTO``…
+        :param payment_method_id: платёжный метод внутри способа (если у способа они есть).
+        :return: ссылка на страницу оплаты.
+        """
+        input_data = {"provider": provider, "value": int(value),
+                      "providerData": {"paymentMethodId": payment_method_id}}
         data = self._query("createPaymentURL", {"input": input_data})
-        return data.get("createPaymentURL")
+        url = data.get("createPaymentURL")
+        if url:
+            logger.info("Создан платёж на пополнение %s ₽ (%s)", value, provider)
+        return url
 
     def get_verified_cards(self, count: int = 20, after_cursor: str | None = None,
                            filter: dict | None = None) -> types.VerifiedCardList | None:

@@ -1111,7 +1111,8 @@ class TransactionProvider:
     def __init__(self, id: str | None, name: str | None, fee: float | None,
                  min_fee_amount: int | None, description: str | None,
                  min_out: int | None = None, max_out: int | None = None,
-                 saved_account: str | None = None):
+                 saved_account: str | None = None, min_in: int | None = None,
+                 max_in: int | None = None, payment_methods: list[str] | None = None):
         self.id: str | None = id
         self.name: str | None = name
         self.fee: float | None = fee
@@ -1125,6 +1126,12 @@ class TransactionProvider:
         """Максимальная сумма вывода этим способом, ₽."""
         self.saved_account: str | None = saved_account
         """Реквизиты, сохранённые на сайте (например, телефон для СБП)."""
+        self.min_in: int | None = min_in
+        """Минимальная сумма пополнения этим способом, ₽."""
+        self.max_in: int | None = max_in
+        """Максимальная сумма пополнения этим способом, ₽."""
+        self.payment_methods: list[str] = list(payment_methods or [])
+        """Платёжные методы внутри способа (например, у карты Беларуси: MIR, VISA_MASTERCARD, ERIP)."""
 
 
 class SbpBank:

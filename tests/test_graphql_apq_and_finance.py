@@ -115,6 +115,20 @@ def test_finance_methods_shapes():
 
     account._query = MagicMock(return_value={"createPaymentURL": "https://pay.example/1"})
     assert account.create_payment_url(100, "SBP") == "https://pay.example/1"
+    # Как сайт (по HAR пополнения): provider + value + providerData.paymentMethodId.
+    assert account._query.call_args.args == ("createPaymentURL", {"input": {
+        "provider": "SBP", "value": 100, "providerData": {"paymentMethodId": None}}})
+
+    account._persisted_query = MagicMock(return_value={"transactionProviders": [
+        {"id": "LOCAL", "name": "Баланс"},
+        {"id": "SBP", "name": "СБП", "fee": 6, "limits": {"incoming": {"min": 9, "max": 100000}}},
+        {"id": "BANK_CARD_BY", "name": "Карта Беларуси", "paymentMethods": [{"id": "MIR"}, {"id": "ERIP"}]},
+    ]})
+    deposit = account.get_deposit_providers()
+    assert [p.id for p in deposit] == ["SBP", "BANK_CARD_BY"]
+    assert (deposit[0].min_in, deposit[0].max_in) == (9, 100000) and deposit[1].payment_methods == ["MIR", "ERIP"]
+    assert account._persisted_query.call_args.args == (
+        "transactionProviders", {"filter": {"direction": "IN", "transactionForm": "BALANCE"}})
 
     account._query = MagicMock(return_value={"setChosenCard": True})
     assert account.set_chosen_card("card-1") is True

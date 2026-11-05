@@ -1,6 +1,6 @@
-"""Раздел «💳 Вывод средств» (главное меню).
+"""Раздел «💳 Баланс» (главное меню): баланс, «➕ Пополнить» (см. topup.py) и вывод средств.
 
-Шаги: способ → реквизиты → сумма → подтверждение → заявка на Playerok.
+Вывод — шаги: способ → реквизиты → сумма → подтверждение → заявка на Playerok.
 
 * Способы, комиссии и лимиты берутся с Playerok при каждом открытии раздела (тот же запрос,
   что страница вывода на сайте), так что изменения на сайте видны сразу.
@@ -164,6 +164,12 @@ async def _withdrawable(fixer) -> int | None:
     return int(value) if value is not None else None
 
 
+def _balance_total(fixer):
+    """Весь баланс (после `_withdrawable`, который его уже обновил)."""
+    balance = getattr(getattr(fixer.account, "profile", None), "balance", None)
+    return getattr(balance, "value", None)
+
+
 async def _history(fixer) -> list:
     """Последние выводы (транзакции WITHDRAW), сначала новые. Ошибка — пустой список."""
     try:
@@ -215,8 +221,11 @@ def history_entry(l10n, tx, providers: dict, tz=None) -> str:
 
 
 def build_main_screen(l10n, providers: dict, withdrawable, remembered: dict | None,
-                      history: list | None = None, tz=None):
-    head = [l10n("wd_title"), l10n("wd_available", amount=money(withdrawable) if withdrawable is not None else "?")]
+                      history: list | None = None, tz=None, total=None):
+    head = [l10n("wd_title")]
+    if total is not None:
+        head.append(l10n("wd_balance", amount=money(total)))
+    head.append(l10n("wd_available", amount=money(withdrawable) if withdrawable is not None else "?"))
     lines = [l10n("wd_methods_header")]
     for pid, p in providers.items():
         fee = f"{p.fee:g}%" if p.fee is not None else "?"
@@ -234,12 +243,13 @@ def build_main_screen(l10n, providers: dict, withdrawable, remembered: dict | No
         head += [SEPARATOR, entry]
         used += len(entry) + len(SEPARATOR) + 2
     text = "\n".join(head) + "\n" + SEPARATOR + "\n" + tail
-    rows = []
+    rows = [[_btn(l10n("wd_btn_topup"), "tp")]]
     if remembered and remembered.get("provider") in providers:
         rows.append([_btn(l10n("wd_btn_repeat", label=destination_label(
             {**remembered, "account": providers[remembered["provider"]].saved_account
              if remembered["provider"] == "SBP" else remembered.get("account")})), "wd:repeat")])
-    method_buttons = [_btn(providers[pid].name or pid, f"wd:m:{pid}") for pid in SUPPORTED if pid in providers]
+    method_buttons = [_btn(l10n("wd_btn_method", name=providers[pid].name or pid), f"wd:m:{pid}")
+                      for pid in SUPPORTED if pid in providers]
     for i in range(0, len(method_buttons), 2):
         rows.append(method_buttons[i:i + 2])
     rows.append(nav_row(l10n))
@@ -335,7 +345,7 @@ async def _show_main(query: CallbackQuery, fixer, state: FSMContext) -> None:
     await state.update_data(providers_seen=True)
     await _remember_panel(state, query.message)
     text, markup = build_main_screen(l10n, providers, withdrawable, load_remembered(),
-                                     history, seller_tz(fixer.settings))
+                                     history, seller_tz(fixer.settings), _balance_total(fixer))
     await safe_edit(query.message, text, markup)
 
 

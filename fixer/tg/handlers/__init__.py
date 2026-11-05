@@ -5,7 +5,7 @@ from aiogram import Dispatcher
 
 from . import (autodelivery, autoraise, autoresponse, backup, blacklist_panel, chats, deal_actions,
                deals_in_work, items, last_deals, logs, menu, night, notifications, playerok_link,
-               plugins_panel, profile, proxy, replies, stats, system, withdrawal)
+               plugins_panel, profile, proxy, replies, stats, system, topup, withdrawal)
 
 def setup_routers(dispatcher: Dispatcher) -> None:
     """Подключает все роутеры панели. `replies` — последним (catch-all для reply-сообщений)."""
@@ -25,6 +25,7 @@ def setup_routers(dispatcher: Dispatcher) -> None:
     dispatcher.include_router(deals_in_work.router)
     dispatcher.include_router(items.router)
     dispatcher.include_router(withdrawal.router)
+    dispatcher.include_router(topup.router)
     dispatcher.include_router(stats.router)
     dispatcher.include_router(profile.router)
     dispatcher.include_router(backup.router)

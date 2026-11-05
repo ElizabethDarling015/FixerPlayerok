@@ -764,7 +764,9 @@ def message_template_list(data: dict | None) -> types.MessageTemplateList | None
 def transaction_provider(data: dict | None) -> types.TransactionProvider | None:
     if not data:
         return None
-    outgoing = (data.get("limits") or {}).get("outgoing") or {}
+    limits = data.get("limits") or {}
+    outgoing = limits.get("outgoing") or {}
+    incoming = limits.get("incoming") or {}
     account = data.get("account") or {}
     return types.TransactionProvider(
         id=data.get("id"),
@@ -775,6 +777,9 @@ def transaction_provider(data: dict | None) -> types.TransactionProvider | None:
         min_out=outgoing.get("min"),
         max_out=outgoing.get("max"),
         saved_account=account.get("value"),
+        min_in=incoming.get("min"),
+        max_in=incoming.get("max"),
+        payment_methods=[m.get("id") for m in (data.get("paymentMethods") or []) if m and m.get("id")],
     )
 
 

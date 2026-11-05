@@ -92,7 +92,7 @@ STRINGS = {
     "btn_last_deals": "🕒 Recent deals",
     "wd_offline": (
         '⚠️ Playerok is not connected.\n'
-        'Withdrawals are available in online mode.'
+        'The Balance section is available in online mode.'
     ),
     "wd_failed": '❌ Failed: {error}',
     "wd_status_confirmed": '✅ Paid out',
@@ -127,7 +127,7 @@ STRINGS = {
     ),
     "wd_usdt_estimate": '🪙 ≈ {usdt} USDT at {rate} ₽ (before fees)',
     "wd_err_provider_gone": 'This withdrawal method is not available on Playerok right now.',
-    "wd_err_expired": 'Withdrawal data expired — start again: «💳 Withdraw».',
+    "wd_err_expired": 'Withdrawal data expired — start again: «💳 Balance».',
     "wd_err_balance": 'More than available to withdraw ({available}).',
     "wd_err_max": 'Above the maximum for this method ({max}).',
     "wd_err_min": 'Below the minimum for this method ({min}).',
@@ -172,10 +172,46 @@ STRINGS = {
     "wd_btn_bank_search": '🔍 Find another bank',
     "wd_btn_repeat": '⚡ Same as last time: {label}',
     "wd_site_only": '<i>website only</i>',
-    "wd_methods_header": '<b>Methods</b> (fee · limits):',
-    "wd_available": '💰 Available to withdraw: <b>{amount}</b>',
-    "wd_title": '💳 <b>Withdraw funds</b>',
-    "btn_withdraw": '💳 Withdraw',
+    "wd_methods_header": '<b>Withdraw</b> — methods (fee · limits):',
+    "wd_available": '📤 Available to withdraw: <b>{amount}</b>',
+    "wd_title": '💳 <b>Balance</b>',
+    "btn_withdraw": '💳 Balance',
+    "wd_balance": '💰 Balance: <b>{amount}</b>',
+    "wd_btn_topup": '➕ Top up',
+    "wd_btn_method": '💸 Withdraw: {name}',
+    # --- Balance top-up ---
+    "tp_title": '➕ <b>Top up balance</b>',
+    "tp_methods_header": '<b>Methods</b> (amount from – to):',
+    "tp_fee_note": '<i>The gateway adds its fee on top — the bot shows the exact amount before you pay.</i>',
+    "tp_choose_submethod": '➕ <b>Top-up · {method}</b>\n\nChoose how to pay:',
+    "tp_amount_prompt": (
+        '➕ <b>Top-up · {method}</b>\n\n'
+        'How much to add? Send a whole number of rubles, e.g. <code>500</code>\n'
+        'From {min} to {max}.'
+    ),
+    "tp_err_amount": 'Send a whole number of rubles, e.g. <code>500</code>',
+    "tp_err_min": 'Less than the minimum for this method ({min}).',
+    "tp_err_max": 'More than the maximum for this method ({max}).',
+    "tp_err_create": 'Playerok did not create the payment: {error}',
+    "tp_err_gone": 'This top-up method is not available on Playerok now.',
+    "tp_err_no_payment": 'Payment not found — create a new one: «💳 Balance» → «➕ Top up».',
+    "tp_payment": (
+        '➕ <b>Top-up of {amount}</b> · {method}\n'
+        '{pay}\n'
+        '━━━━━━━━━━━━━━━━━━━\n'
+        '📱 On a phone — «🏦 Pay in the bank app»: your bank opens with the amount filled in.\n'
+        '💻 On a computer — «🔗 Payment page»: it shows a QR code.\n\n'
+        'The bot notices the deposit itself and sends «✅ Balance topped up».'
+    ),
+    "tp_to_pay": '💳 To pay with fee: <b>{amount}</b>',
+    "tp_to_pay_unknown": '💳 The payment page shows the amount with the fee.',
+    "tp_btn_bank": '🏦 Pay in the bank app',
+    "tp_btn_page": '🔗 Payment page',
+    "tp_btn_check": '🔄 Check payment',
+    "tp_not_yet": 'No payment yet. If you have already paid, wait a minute.',
+    "tp_failed_alert": 'The payment failed. Create a new one: «➕ Top up».',
+    "tp_done": '✅ <b>Balance topped up by {amount}</b> · {method}\n💰 Balance: <b>{balance}</b>',
+    "tp_failed": '❌ <b>Top-up of {amount} failed</b>\nNo money was taken or it will be returned — create a new payment.',
     "ld_failed": '⚠️ Could not load deals: {error}',
     "ld_offline": (
         '⚠️ Playerok is not connected.\n'

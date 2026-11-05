@@ -30,14 +30,17 @@ def tx(day, value=2000, status="CONFIRMED"):
 def test_history_between_available_and_methods_without_blank_lines():
     from zoneinfo import ZoneInfo
     l10n = make_fixer().l10n
-    text, _ = wd.build_main_screen(l10n, PROVIDERS, 4520, None, [tx(21, status="PENDING"), tx(19, 3100)],
-                                   ZoneInfo("Asia/Yekaterinburg"))
+    text, markup = wd.build_main_screen(l10n, PROVIDERS, 4520, None, [tx(21, status="PENDING"), tx(19, 3100)],
+                                        ZoneInfo("Asia/Yekaterinburg"), 5000)
     lines = text.splitlines()
     assert "" not in lines
     sep = wd.SEPARATOR
+    assert lines[0] == "💳 <b>Баланс</b>" and lines[1] == "💰 Баланс: <b>5 000 ₽</b>"
+    lines = lines[1:]
+    assert markup.inline_keyboard[0][0].callback_data == "tp"  # «➕ Пополнить» — первым рядом
     assert lines[:9] == [
-        "💳 <b>Вывод средств</b>",
-        "💰 Доступно к выводу: <b>4 520 ₽</b>",
+        "💰 Баланс: <b>5 000 ₽</b>",
+        "📤 Доступно к выводу: <b>4 520 ₽</b>",
         sep,
         "💸 <b>-2 000 ₽</b> · СБП",
         "🕒 21.10.2026, 11:58 · ⏳ В очереди",
@@ -46,7 +49,7 @@ def test_history_between_available_and_methods_without_blank_lines():
         "🕒 19.10.2026, 11:58 · ✅ Проведена",
         sep,
     ]
-    assert lines[9].startswith("<b>Способы</b>")
+    assert lines[9].startswith("<b>Вывод</b> — способы")
 
 
 def test_history_cut_to_message_limit_and_methods_kept():
