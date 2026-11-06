@@ -475,8 +475,11 @@ def _find_chat_in_list(account, chat_id: str):
     return None
 
 
-#: Чаты, которые Playerok не отдаёт запросом `chat` (404) — повторно не запрашиваем.
-_BROKEN_CHATS: set[str] = set()
+#: Чаты, на которые Playerok ответил ошибкой: ID → когда. 404 бывает временным — у свежей
+#: сделки в первые минуты после оплаты (проверено 06.11: тот же чат на следующий день
+#: отдаётся целиком), поэтому чат пропускается только `BROKEN_CHAT_TTL` секунд.
+_BROKEN_CHATS: dict[str, float] = {}
+BROKEN_CHAT_TTL = 300
 
 
 def _pinned_stub(chat_id: str, unread=None):
@@ -486,13 +489,17 @@ def _pinned_stub(chat_id: str, unread=None):
 
 async def _try_get_chat(fixer, chat_id: str):
     """Запрос `chat` или `None`, если Playerok его не отдаёт (такие чаты запоминаются)."""
-    if chat_id in _BROKEN_CHATS:
+    failed_at = _BROKEN_CHATS.get(chat_id)
+    if failed_at is not None and time.monotonic() - failed_at < BROKEN_CHAT_TTL:
         return None
     try:
-        return await _get_chat(fixer, chat_id)
+        chat = await _get_chat(fixer, chat_id)
+        _BROKEN_CHATS.pop(chat_id, None)
+        return chat
     except RequestPlayerokError as exc:
-        _BROKEN_CHATS.add(chat_id)
-        logger.warning("[chats] Playerok не отдал чат {} ({}) — дальше без этого запроса", chat_id, exc)
+        _BROKEN_CHATS[chat_id] = time.monotonic()
+        logger.warning("[chats] Playerok не отдал чат {} ({}) — {} мин без этого запроса",
+                       chat_id, exc, BROKEN_CHAT_TTL // 60)
     except Exception as exc:
         logger.warning("[chats] Чат {} не загрузился: {}", chat_id, exc)
     return None

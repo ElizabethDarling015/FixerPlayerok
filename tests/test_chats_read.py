@@ -308,8 +308,14 @@ def test_broken_chat_requested_once(monkeypatch):
         raise RequestPlayerokError(_N(status_code=404, text="", json=lambda: {"errors": [{"message": "нет"}]}))
 
     monkeypatch.setattr(ch, "_get_chat", get_chat)
-    monkeypatch.setattr(ch, "_BROKEN_CHATS", set())
+    monkeypatch.setattr(ch, "_BROKEN_CHATS", {})
+    now = [1000.0]
+    monkeypatch.setattr(ch.time, "monotonic", lambda: now[0])
     fixer = _N()
     assert _asyncio.run(ch._try_get_chat(fixer, "x")) is None
     assert _asyncio.run(ch._try_get_chat(fixer, "x")) is None
     assert calls == ["x"]
+    # 404 у свежей сделки временный: через BROKEN_CHAT_TTL чат запрашивается снова.
+    now[0] += ch.BROKEN_CHAT_TTL + 1
+    assert _asyncio.run(ch._try_get_chat(fixer, "x")) is None
+    assert calls == ["x", "x"]
