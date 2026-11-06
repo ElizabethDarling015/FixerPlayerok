@@ -503,12 +503,15 @@ STRINGS = {
     "ad_title": "📦 <b>Автовыдача</b>",
     "ad_module_off": "🔴 Модуль автовыдачи выключен — товар не выдаётся («Глобальные переключатели»).",
     "ad_no_stocks": "Складов пока нет. Создайте склад, затем привяжите к нему лоты: «🛍 Товары» → лот → «📦 Автовыдача».",
-    "ad_stock_line": "• <b>{name}</b> — {left} · лотов: {lots}",
-    "ad_hint": "Привязать лот: «🛍 Товары» → лот → «📦 Автовыдача».",
+    "ad_stock_label": "Склад {number} ({name})",
+    "ad_stock_line": "📦 <b>{label}</b> — {left}",
+    "ad_stock_line_lot": "🎁 {name}",
+    "ad_stock_line_no_lots": "<i>лотов нет</i>",
+    "ad_hint": "Привязать лот: склад → «➕ Добавить лот» или «🛍 Товары» → лот → «📦 Автовыдача».",
     "ad_left": "{count} шт.",
     "ad_btn_new_stock": "➕ Новый склад",
     "ad_stock_title": (
-        "📦 <b>Склад «{name}»</b>\n"
+        "📦 <b>{name}</b>\n"
         "Тип: {kind}\n"
         "Остаток: <b>{left}</b>\n"
         "Снимать с продажи, когда склад пуст: {deactivate}"
@@ -516,7 +519,7 @@ STRINGS = {
     "ad_kind_normal": "обычный",
     "ad_kind_infinite": "♾ бесконечный — одна позиция каждому покупателю",
     "ad_stock_lots": "Лоты ({count}):",
-    "ad_stock_no_lots": "Лотов пока нет: «🛍 Товары» → лот → «📦 Автовыдача».",
+    "ad_stock_no_lots": "Лотов пока нет — «➕ Добавить лот».",
     "ad_lot_line": "• {mark}{name}",
     "ad_infinite_many": "⚠️ На складе позиций: {count} — выдаваться будет только первая.",
     "ad_btn_view": "👀 Показать склад",
@@ -525,8 +528,14 @@ STRINGS = {
     "ad_btn_infinite": "♾ Бесконечный: {state}",
     "ad_btn_deactivate": "🛑 Автоснятие: {state}",
     "ad_btn_delete_stock": "🗑 Удалить склад",
+    "ad_btn_add_lot": "➕ Добавить лот",
+    "ad_add_lot_title": "➕ <b>Добавить лот: {stock}</b>\n\nВыберите лот — он будет выдаваться с этого склада.\n✅ — уже здесь, 📦N — привязан к складу N (перейдёт сюда).",
+    "ad_add_lot_empty": "Лотов на Playerok не найдено.",
+    "ad_lot_added": "✅ Лот привязан: {name}",
+    "ad_lot_already": "Этот лот уже выдаётся с этого склада.",
+
     "ad_delete_confirm": (
-        "🗑 Удалить склад «{name}»?\n"
+        "🗑 Удалить {name}?\n"
         "Отвяжется лотов: {lots}. Файл с позициями останется на диске: <code>{file}</code>"
     ),
     "ad_btn_delete_yes": "✅ Удалить",
@@ -558,7 +567,7 @@ STRINGS = {
     "ad_item_set": "✅ Позиция сохранена.",
     "ad_no_items": "В сообщении нет ни одной позиции.",
     "ad_bad_file": "Нужен текстовый файл .txt.",
-    "ad_view_title": "👀 <b>Склад «{name}»</b> — позиций: <b>{total}</b>",
+    "ad_view_title": "👀 <b>{name}</b> — позиций: <b>{total}</b>",
     "ad_view_empty": "Склад пуст.",
     "ad_btn_delete_items": "🗑 Удалить позицию",
     "ad_delete_prompt": "🗑 Отправьте номер позиции, которую удалить, например <code>4</code>. Можно по одной подряд.",
@@ -567,7 +576,7 @@ STRINGS = {
     "ad_item_gone": "Позиции {number} уже нет на складе (её выдали или удалили) — список обновлён.",
     "ad_btn_done": "✅ Готово",
     "ad_lot_title": "📦 <b>Автовыдача лота</b>\n🎁 {name}",
-    "ad_lot_on": "Статус: 🟢 включена — склад «{stock}» ({left})",
+    "ad_lot_on": "Статус: 🟢 включена — {stock} ({left})",
     "ad_lot_off": "Статус: 🔴 выключена",
     "ad_warn_module": "⚠️ Модуль автовыдачи выключен — товар не выдаётся («Глобальные переключатели»).",
     "ad_warn_status": "⚠️ Лот сейчас не продаётся: {status}.",
@@ -578,9 +587,9 @@ STRINGS = {
     "ad_btn_enable": "🟢 Включить",
     "ad_btn_disable": "🔴 Выключить",
     "ad_btn_change_stock": "🔁 Сменить склад",
-    "ad_btn_open_stock": "📦 Склад «{stock}»",
+    "ad_btn_open_stock": "📦 {stock}",
     "ad_choose_stock": "Выберите склад для лота или создайте новый:",
-    "ad_lot_enabled": "✅ Автовыдача включена: склад «{stock}».",
+    "ad_lot_enabled": "✅ Автовыдача включена: {stock}.",
     "ad_lot_disabled": "🔴 Автовыдача выключена (склад и позиции остались).",
     "ad_lot_not_found": "Лот не найден на Playerok.",
     "ad_legacy_title": (

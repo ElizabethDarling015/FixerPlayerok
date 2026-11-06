@@ -503,12 +503,15 @@ STRINGS = {
     "ad_title": "📦 <b>Auto-delivery</b>",
     "ad_module_off": "🔴 The auto-delivery module is off — nothing is delivered («Global toggles»).",
     "ad_no_stocks": "No stocks yet. Create a stock, then link items to it: «🛍 Items» → item → «📦 Auto-delivery».",
-    "ad_stock_line": "• <b>{name}</b> — {left} · items: {lots}",
-    "ad_hint": "Link an item: «🛍 Items» → item → «📦 Auto-delivery».",
+    "ad_stock_label": "Stock {number} ({name})",
+    "ad_stock_line": "📦 <b>{label}</b> — {left}",
+    "ad_stock_line_lot": "🎁 {name}",
+    "ad_stock_line_no_lots": "<i>no items</i>",
+    "ad_hint": "Link an item: stock → «➕ Add item» or «🛍 Items» → item → «📦 Auto-delivery».",
     "ad_left": "{count} pcs.",
     "ad_btn_new_stock": "➕ New stock",
     "ad_stock_title": (
-        "📦 <b>Stock \"{name}\"</b>\n"
+        "📦 <b>{name}</b>\n"
         "Type: {kind}\n"
         "Left: <b>{left}</b>\n"
         "Take off sale when empty: {deactivate}"
@@ -516,7 +519,7 @@ STRINGS = {
     "ad_kind_normal": "regular",
     "ad_kind_infinite": "♾ infinite — one entry for every buyer",
     "ad_stock_lots": "Items ({count}):",
-    "ad_stock_no_lots": "No items yet: «🛍 Items» → item → «📦 Auto-delivery».",
+    "ad_stock_no_lots": "No items yet — «➕ Add item».",
     "ad_lot_line": "• {mark}{name}",
     "ad_infinite_many": "⚠️ Entries in stock: {count} — only the first one will be delivered.",
     "ad_btn_view": "👀 View stock",
@@ -525,8 +528,14 @@ STRINGS = {
     "ad_btn_infinite": "♾ Infinite: {state}",
     "ad_btn_deactivate": "🛑 Auto-pause: {state}",
     "ad_btn_delete_stock": "🗑 Delete stock",
+    "ad_btn_add_lot": "➕ Add item",
+    "ad_add_lot_title": "➕ <b>Add item: {stock}</b>\n\nPick an item to deliver from this stock.\n✅ — already here, 📦N — linked to stock N (will move here).",
+    "ad_add_lot_empty": "No items found on Playerok.",
+    "ad_lot_added": "✅ Item linked: {name}",
+    "ad_lot_already": "This item is already delivered from this stock.",
+
     "ad_delete_confirm": (
-        "🗑 Delete stock \"{name}\"?\n"
+        "🗑 Delete {name}?\n"
         "Items to unlink: {lots}. The stock file stays on disk: <code>{file}</code>"
     ),
     "ad_btn_delete_yes": "✅ Delete",
@@ -557,7 +566,7 @@ STRINGS = {
     "ad_item_set": "✅ Entry saved.",
     "ad_no_items": "The message has no entries.",
     "ad_bad_file": "A .txt text file is needed.",
-    "ad_view_title": "👀 <b>Stock \"{name}\"</b> — entries: <b>{total}</b>",
+    "ad_view_title": "👀 <b>{name}</b> — entries: <b>{total}</b>",
     "ad_view_empty": "The stock is empty.",
     "ad_btn_delete_items": "🗑 Delete entry",
     "ad_delete_prompt": "🗑 Send the number of the entry to delete, e.g. <code>4</code>. One at a time.",
@@ -566,7 +575,7 @@ STRINGS = {
     "ad_item_gone": "Entry {number} is no longer in stock (delivered or deleted) — the list is refreshed.",
     "ad_btn_done": "✅ Done",
     "ad_lot_title": "📦 <b>Item auto-delivery</b>\n🎁 {name}",
-    "ad_lot_on": "Status: 🟢 on — stock \"{stock}\" ({left})",
+    "ad_lot_on": "Status: 🟢 on — {stock} ({left})",
     "ad_lot_off": "Status: 🔴 off",
     "ad_warn_module": "⚠️ The auto-delivery module is off — nothing is delivered («Global toggles»).",
     "ad_warn_status": "⚠️ The item is not on sale now: {status}.",
@@ -577,9 +586,9 @@ STRINGS = {
     "ad_btn_enable": "🟢 Turn on",
     "ad_btn_disable": "🔴 Turn off",
     "ad_btn_change_stock": "🔁 Change stock",
-    "ad_btn_open_stock": "📦 Stock \"{stock}\"",
+    "ad_btn_open_stock": "📦 {stock}",
     "ad_choose_stock": "Pick a stock for the item or create a new one:",
-    "ad_lot_enabled": "✅ Auto-delivery on: stock \"{stock}\".",
+    "ad_lot_enabled": "✅ Auto-delivery on: {stock}.",
     "ad_lot_disabled": "🔴 Auto-delivery off (the stock and its entries are kept).",
     "ad_lot_not_found": "Item not found on Playerok.",
     "ad_legacy_title": (

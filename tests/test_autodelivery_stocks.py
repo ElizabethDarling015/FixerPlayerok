@@ -249,12 +249,71 @@ def _fixer_with_stock(tmp_path, content="a\nb\nc\n"):
 def test_stocks_list_and_stock_view(tmp_path):
     fixer, _ = _fixer_with_stock(tmp_path)
     text, markup = ad.build_stocks_list(fixer)
-    assert "Gemini" in text and "3 шт." in text and "лотов: 2" in text
+    # «Склад 1 (Gemini)» — и полные названия привязанных лотов, каждый своей строкой.
+    assert "📦 <b>Склад 1 (Gemini)</b> — 3 шт.\n🎁 Лот 1\n🎁 Старый" in text
     assert "ad:s:0" in _callbacks(markup) and "ad:new" in _callbacks(markup)
+    assert [b.text for row in markup.inline_keyboard for b in row][0] == "Склад 1 (Gemini)"
     text, markup = ad.build_stock_view(fixer, "Gemini")
     callbacks = _callbacks(markup)
     assert {"ad:v:0:0", "ad:add:0", "ad:inf:0", "ad:dea:0", "ad:del:0", "adl:it-1:0", "adu:0:1"} <= set(callbacks)
+    assert text.startswith("📦 <b>Склад 1 (Gemini)</b>")
     assert "\n\n━" not in text
+    # «➕ Добавить лот» и «🗑 Удалить склад» — одним рядом.
+    assert [[b.callback_data for b in row] for row in markup.inline_keyboard if "ad:del:0" in
+            [b.callback_data for b in row]] == [["ad:al:0:0", "ad:del:0"]]
+
+
+def test_stocks_numbered_in_creation_order(tmp_path, monkeypatch):
+    """Склады нумеруются в порядке создания, а не по алфавиту; пустой — «лотов нет»."""
+    fixer, _ = _fixer_with_stock(tmp_path)
+    monkeypatch.setattr(stocks, "STOCK_DIR", str(tmp_path / "stock"))
+    monkeypatch.setattr(stocks, "save", lambda fixer: stocks.apply(fixer))
+    assert ad.create_stock(fixer, "ЧатГПТ") is None
+    assert ad.create_stock(fixer, "Аккаунты") is None
+    text, markup = ad.build_stocks_list(fixer)
+    labels = [b.text for row in markup.inline_keyboard for b in row][:3]
+    assert labels == ["Склад 1 (Gemini)", "Склад 2 (ЧатГПТ)", "Склад 3 (Аккаунты)"]
+    assert "📦 <b>Склад 3 (Аккаунты)</b> — 0 шт.\n<i>лотов нет</i>" in text
+
+
+def test_add_lot_from_stock(tmp_path, monkeypatch):
+    """«➕ Добавить лот» со склада: список лотов с отметками, выбор привязывает лот к складу."""
+    import asyncio
+
+    from fixer.tg.handlers import items as items_panel
+
+    fixer, _ = _fixer_with_stock(tmp_path)
+    monkeypatch.setattr(stocks, "STOCK_DIR", str(tmp_path / "stock"))
+    monkeypatch.setattr(stocks, "save", lambda fixer: stocks.apply(fixer))
+    assert ad.create_stock(fixer, "ЧатГПТ") is None
+    new_lot = item(item_id="it-9", name="ЧатГПТ PLUS", created="2026-11-01T00:00:00Z", image="g")
+    bound_lot = item(item_id="it-1", name="Лот 1")
+    for lot_ in (new_lot, bound_lot):
+        lot_.price, lot_.status = 1199, "APPROVED"
+    text, markup = ad.build_add_lot(fixer, "ЧатГПТ", [bound_lot, new_lot], 0)
+    buttons = [(b.text, b.callback_data) for row in markup.inline_keyboard for b in row]
+    assert buttons[0][0].startswith("📦1 ") and buttons[0][1] == "ad:alp:1:it-1"  # привязан к складу 1
+    assert not buttons[1][0].startswith(("📦", "✅")) and buttons[1][1] == "ad:alp:1:it-9"
+    assert "Склад 2 (ЧатГПТ)" in text
+
+    fixer.account.get_item = lambda id=None, slug=None: new_lot
+
+    class Msg:
+        edits = []
+
+        async def edit_text(self, text, reply_markup=None, **k):
+            self.edits.append(text)
+
+    class Query:
+        data = "ad:alp:1:it-9"
+        message = Msg()
+
+        async def answer(self, *a, **k):
+            pass
+
+    asyncio.run(ad.cb_add_lot_pick(Query(), fixer))
+    assert [key for key, _ in fixer.autodelivery_config.lots_of("ЧатГПТ")] == ["it-9"]
+    assert Query.message.edits[-1].startswith("✅ Лот привязан: ЧатГПТ PLUS")
 
 
 def test_items_view_numbers_and_delete_by_number(tmp_path):

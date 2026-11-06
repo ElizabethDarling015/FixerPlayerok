@@ -59,7 +59,13 @@ class AdInput(StatesGroup):
 # ----------------------------------------------------------------------
 
 def stock_names(fixer) -> list[str]:
-    return sorted(fixer.autodelivery_config.stocks, key=str.lower)
+    """Склады в порядке создания (как в autodelivery.toml): «Склад 1», «Склад 2»…"""
+    return list(fixer.autodelivery_config.stocks)
+
+
+def stock_label(fixer, name: str) -> str:
+    """«Склад 1 (ЧатГПТ)» — номер по порядку создания и название склада."""
+    return fixer.l10n("ad_stock_label", number=stock_index(fixer, name) + 1, name=name)
 
 
 def stock_by_index(fixer, index: int) -> str | None:
@@ -127,16 +133,22 @@ def build_stocks_list(fixer) -> tuple[str, object]:
     names = stock_names(fixer)
     if names:
         for name in names:
-            lines.append(l10n("ad_stock_line", name=html.escape(name), left=stocks.left_text(fixer, name),
-                              lots=len(config.lots_of(name))))
-        lines.append("")
+            lines.append(l10n("ad_stock_line", label=html.escape(stock_label(fixer, name)),
+                              left=stocks.left_text(fixer, name)))
+            lots = config.lots_of(name)
+            for key, lot in lots:
+                lines.append(l10n("ad_stock_line_lot", name=html.escape(lot.name or key)))
+            if not lots:
+                lines.append(l10n("ad_stock_line_no_lots"))
+            lines.append("")
         lines.append(l10n("ad_hint"))
     else:
         lines.append(l10n("ad_no_stocks"))
 
     builder = InlineKeyboardBuilder()
     for index, name in enumerate(names):
-        builder.row(InlineKeyboardButton(text=_short(name, BUTTON_LIMIT), callback_data=f"ad:s:{index}"))
+        builder.row(InlineKeyboardButton(text=_short(stock_label(fixer, name), BUTTON_LIMIT),
+                                         callback_data=f"ad:s:{index}"))
     builder.row(InlineKeyboardButton(text=l10n("ad_btn_new_stock"), callback_data="ad:new"))
     builder.row(*nav_row(l10n))
     return "\n".join(lines), builder.as_markup()
@@ -147,7 +159,7 @@ def build_stock_view(fixer, name: str, notice: str | None = None) -> tuple[str, 
     config = fixer.autodelivery_config
     conf = config.stocks[name]
     index = stock_index(fixer, name)
-    text = l10n("ad_stock_title", name=html.escape(name),
+    text = l10n("ad_stock_title", name=html.escape(stock_label(fixer, name)),
                 kind=l10n("ad_kind_infinite") if conf.infinite else l10n("ad_kind_normal"),
                 left=stocks.left_text(fixer, name), deactivate=on_off(l10n, conf.deactivate_when_empty))
     count = stocks.size(fixer, name)
@@ -181,8 +193,41 @@ def build_stock_view(fixer, name: str, notice: str | None = None) -> tuple[str, 
         label = "🎁 " + _short(lot.name or key, BUTTON_LIMIT)
         callback = f"adl:{lot.item_id}:{index}" if lot.item_id else f"adu:{index}:{lot_index}"
         builder.row(InlineKeyboardButton(text=label, callback_data=callback))
-    builder.row(InlineKeyboardButton(text=l10n("ad_btn_delete_stock"), callback_data=f"ad:del:{index}"))
+    builder.row(InlineKeyboardButton(text=l10n("ad_btn_add_lot"), callback_data=f"ad:al:{index}:0"),
+                InlineKeyboardButton(text=l10n("ad_btn_delete_stock"), callback_data=f"ad:del:{index}"))
     builder.row(*nav_row(l10n, "ad"))
+    return text, builder.as_markup()
+
+
+#: Лотов на странице «➕ Добавить лот».
+ADD_LOT_PER_PAGE = 8
+
+
+def build_add_lot(fixer, name: str, items: list, page: int) -> tuple[str, object]:
+    """«➕ Добавить лот»: ваши лоты с Playerok — нажатый лот начинает выдаваться с этого склада."""
+    from .items import item_button_text
+
+    l10n = fixer.l10n
+    index = stock_index(fixer, name)
+    text = l10n("ad_add_lot_title", stock=html.escape(stock_label(fixer, name)))
+    if not items:
+        text += "\n\n" + l10n("ad_add_lot_empty")
+    pages = max(1, (len(items) + ADD_LOT_PER_PAGE - 1) // ADD_LOT_PER_PAGE)
+    page = min(max(page, 0), pages - 1)
+    builder = InlineKeyboardBuilder()
+    for item in items[page * ADD_LOT_PER_PAGE:(page + 1) * ADD_LOT_PER_PAGE]:
+        found = binding_for(fixer, item)
+        if found is None:
+            mark = ""
+        elif found[1].stock == name:
+            mark = "✅ "
+        else:
+            mark = f"📦{stock_index(fixer, found[1].stock) + 1} "
+        builder.row(InlineKeyboardButton(text=_short(mark + item_button_text(item), BUTTON_LIMIT),
+                                         callback_data=f"ad:alp:{index}:{item.id}"))
+    if pages > 1:
+        builder.row(*pager_row(f"ad:al:{index}", page, pages))
+    builder.row(*nav_row(l10n, f"ad:s:{index}"))
     return text, builder.as_markup()
 
 
@@ -193,7 +238,7 @@ def build_items_view(fixer, name: str, page: int, *, deleting: bool = False,
     index = stock_index(fixer, name)
     items = stocks.read_items(fixer, name)
     page_items, page, total_pages, start = paginate(items, page, VIEW_PAGE)
-    lines = [l10n("ad_view_title", name=html.escape(name), total=len(items))]
+    lines = [l10n("ad_view_title", name=html.escape(stock_label(fixer, name)), total=len(items))]
     if page_items:
         for number, value in enumerate(page_items, start + 1):
             lines.append(f"{number}. <code>{html.escape(_short(value, VALUE_LIMIT))}</code>")
@@ -236,7 +281,8 @@ def build_lot_view(fixer, item, origin: int | None = None, notice: str | None = 
     text = l10n("ad_lot_title", name=html.escape(getattr(item, "name", None) or "?"))
     if found is not None:
         stock = found[1].stock
-        text += "\n" + l10n("ad_lot_on", stock=html.escape(stock), left=stocks.left_text(fixer, stock))
+        text += "\n" + l10n("ad_lot_on", stock=html.escape(stock_label(fixer, stock)),
+                             left=stocks.left_text(fixer, stock))
     else:
         text += "\n" + l10n("ad_lot_off")
     warnings = []
@@ -256,7 +302,8 @@ def build_lot_view(fixer, item, origin: int | None = None, notice: str | None = 
     builder = InlineKeyboardBuilder()
     if found is not None:
         stock = found[1].stock
-        builder.row(InlineKeyboardButton(text=l10n("ad_btn_open_stock", stock=_short(stock, BUTTON_LIMIT)),
+        builder.row(InlineKeyboardButton(text=l10n("ad_btn_open_stock",
+                                                   stock=_short(stock_label(fixer, stock), BUTTON_LIMIT)),
                                          callback_data=f"ad:s:{stock_index(fixer, stock)}"))
         builder.row(InlineKeyboardButton(text=l10n("ad_btn_change_stock"), callback_data=f"adlon:{item.id}{suffix}"),
                     InlineKeyboardButton(text=l10n("ad_btn_disable"), callback_data=f"adloff:{item.id}{suffix}"))
@@ -275,7 +322,8 @@ def build_choose_stock(fixer, item, origin: int | None = None, error: str | None
     suffix = f":{origin}" if origin is not None and origin >= 0 else ""
     builder = InlineKeyboardBuilder()
     for index, name in enumerate(stock_names(fixer)):
-        builder.row(InlineKeyboardButton(text=f"{_short(name, BUTTON_LIMIT)} · {stocks.left_text(fixer, name)}",
+        builder.row(InlineKeyboardButton(text=f"{_short(stock_label(fixer, name), BUTTON_LIMIT)} · "
+                                              f"{stocks.left_text(fixer, name)}",
                                          callback_data=f"adlpk:{item.id}:{index}{suffix}"))
     builder.row(InlineKeyboardButton(text=l10n("ad_btn_new_stock"), callback_data=f"adlnew:{item.id}{suffix}"))
     builder.row(InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"adl:{item.id}{suffix}"))
@@ -387,6 +435,46 @@ async def cb_toggle(query: CallbackQuery, fixer) -> None:
     await safe_edit(query.message, *build_stock_view(fixer, name))
 
 
+@router.callback_query(F.data.regexp(r"^ad:al:\d+:\d+$"))
+async def cb_add_lot(query: CallbackQuery, fixer) -> None:
+    """«➕ Добавить лот» со страницы склада (не только из «🛍 Товаров»)."""
+    from .items import cache
+
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    if fixer.account is None:
+        await _answer(query, fixer.l10n("ad_offline"), alert=True)
+        return
+    try:
+        items = await asyncio.to_thread(cache.get, fixer.account)
+    except Exception as exc:
+        logger.warning("[автовыдача] Лоты не загрузились: {}", exc)
+        await _answer(query, fixer.l10n("it_failed", error=str(exc)[:150]), alert=True)
+        return
+    await _answer(query)
+    await safe_edit(query.message, *build_add_lot(fixer, name, list(items or []), _int_part(query.data, 3)))
+
+
+@router.callback_query(F.data.regexp(r"^ad:alp:\d+:[\w-]+$"))
+async def cb_add_lot_pick(query: CallbackQuery, fixer) -> None:
+    name = await _stock_or_alert(query, fixer)
+    if name is None:
+        return
+    item = await _load_item(query, fixer, query.data.split(":")[3])
+    if item is None:
+        return
+    found = binding_for(fixer, item)
+    if found is not None and found[1].stock == name:
+        await _answer(query, fixer.l10n("ad_lot_already"), alert=True)
+        return
+    bind_item(fixer, item, name)
+    logger.info("[автовыдача] Лот «{}» привязан к складу «{}»", item.name, name)
+    await _answer(query)
+    notice = fixer.l10n("ad_lot_added", name=html.escape(item.name or "?"))
+    await safe_edit(query.message, *build_stock_view(fixer, name, notice=notice))
+
+
 @router.callback_query(F.data.regexp(r"^ad:del:\d+$"))
 async def cb_delete_stock(query: CallbackQuery, fixer) -> None:
     name = await _stock_or_alert(query, fixer)
@@ -395,7 +483,7 @@ async def cb_delete_stock(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
     index = stock_index(fixer, name)
     conf = fixer.autodelivery_config.stocks[name]
-    text = l10n("ad_delete_confirm", name=html.escape(name), lots=len(fixer.autodelivery_config.lots_of(name)),
+    text = l10n("ad_delete_confirm", name=html.escape(stock_label(fixer, name)), lots=len(fixer.autodelivery_config.lots_of(name)),
                 file=html.escape(conf.file))
     markup = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text=l10n("ad_btn_delete_yes"), callback_data=f"ad:delok:{index}"),
@@ -463,7 +551,7 @@ async def _finish_new_stock(fixer, state: FSMContext, name: str, item=None) -> t
     notice = fixer.l10n("ad_stock_created", name=html.escape(name))
     if item is not None:
         bind_item(fixer, item, name)
-        notice += "\n" + fixer.l10n("ad_lot_enabled", stock=html.escape(name))
+        notice += "\n" + fixer.l10n("ad_lot_enabled", stock=html.escape(stock_label(fixer, name)))
         return build_lot_view(fixer, item, data.get("origin"), notice=notice)
     return build_stock_view(fixer, name, notice=notice)
 
@@ -704,7 +792,7 @@ async def cb_lot_pick(query: CallbackQuery, fixer) -> None:
     logger.info("[автовыдача] Лот «{}» привязан к складу «{}»", item.name, stock)
     await _answer(query)
     await safe_edit(query.message, *build_lot_view(
-        fixer, item, origin, notice=fixer.l10n("ad_lot_enabled", stock=html.escape(stock))))
+        fixer, item, origin, notice=fixer.l10n("ad_lot_enabled", stock=html.escape(stock_label(fixer, stock)))))
 
 
 @router.callback_query(F.data.startswith("adloff:"))
