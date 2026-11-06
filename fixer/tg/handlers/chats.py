@@ -338,6 +338,108 @@ def build_chats_list(fixer, chat_list, page: int, has_next: bool, pinned=()) -> 
     return text, builder.as_markup()
 
 
+#: Лимит Telegram на текст сообщения — в UTF-16 символах, после разбора HTML-разметки.
+TG_TEXT_LIMIT = 4096
+#: Сколько из лимита отдаётся под сообщения страницы: остальное — заголовок, «Стр. N/M»,
+#: подсказка и прочерки (с запасом).
+PAGE_TEXT_BUDGET = 3700
+TRUNCATED_MARK = "…\n<i>(сообщение обрезано — полностью на Playerok)</i>"
+
+
+def _visible_len(html_text: str) -> int:
+    """Длина текста так, как её считает Telegram: без тегов, сущности раскрыты, UTF-16."""
+    plain = html.unescape(re.sub(r"<[^>]+>", "", html_text))
+    return len(plain.encode("utf-16-le")) // 2
+
+
+def _message_body(msg, kind) -> tuple[str, list[str]]:
+    """Текст сообщения (HTML) и ссылки на его картинки."""
+    urls: list[str] = []
+    if msg.text and msg.text in _SYSTEM_MARKERS:
+        return f"<i>{_SYSTEM_MARKERS[msg.text]}</i>", urls
+    if msg.text:
+        return mono_links(html.escape(html.unescape(msg.text))), urls
+    if msg.images or msg.file:
+        # Одна картинка у Playerok приходит и в `images`, и в `file` (с разными ссылками) —
+        # раньше бот присылал её дважды. Берём `images`, а `file` — только если их нет.
+        urls = [getattr(img, "url", None) for img in (msg.images or [])]
+        urls = [u for u in urls if u] or [u for u in [getattr(msg.file, "url", None)] if u]
+        return "<i>(изображение)</i>", urls
+    if chat_kinds.staff_event(msg):
+        who = html.escape(chat_kinds.staff_display_name(msg))
+        if chat_kinds.staff_event(msg) == "CHAT_STARTED":
+            return f"<i>👀 Смотрим чат… ({who})</i>", urls
+        return f"<i>✅ Чат завершён ({who})</i>", urls
+    if msg.event:
+        return f"<i>(системное событие: {html.escape(str(msg.event))})</i>", urls
+    return "<i>(пустое сообщение)</i>", urls
+
+
+def _wrap_message(msg, kind, username, account_id, msg_text: str) -> str:
+    """Блок сообщения: отправитель, время, текст и прикреплённый лот."""
+    time_str = _fmt_time(msg.created_at)
+    # Лот, прикреплённый к сообщению: название жирным + ссылка моноширинным.
+    lot = getattr(msg, "item", None)
+    lot_slug = getattr(lot, "slug", None) if lot is not None else None
+    if lot_slug:
+        lot_url = f"https://playerok.com/products/{lot_slug}"
+        lot_name = html.escape(getattr(lot, "name", None) or lot_slug)
+        msg_text += f'\n🛍 <b>{lot_name}</b>\n<a href="{lot_url}"><code>{lot_url}</code></a>'
+
+    if msg.user and msg.user.id == account_id:
+        return f"👤 <b>Вы</b> ({time_str}):\n{msg_text}"
+    if chat_kinds.staff_event(msg):
+        return f"{msg_text} ({time_str})"
+    if chat_kinds.is_staff_message(msg):
+        sender = html.escape(chat_kinds.staff_display_name(msg))
+        return f"🛟 <b>{sender}</b> ({time_str}):\n{msg_text}"
+    if msg.user is None and kind != chat_kinds.PM:
+        sender = chat_kinds.SUPPORT_BOT if kind == chat_kinds.SUPPORT else chat_kinds.SYSTEM_SENDER
+        return f"<b>{html.escape(sender)}</b> ({time_str}):\n{msg_text}"
+    sender = html.escape(msg.user.username) if msg.user and msg.user.username else html.escape(username)
+    return f"🛒 <b>{sender}</b> ({time_str}):\n{msg_text}"
+
+
+def _render_message(fixer, kind, username, account_id, msg) -> tuple[str, list[str]]:
+    """Блок одного сообщения. Слишком длинное (больше страницы) обрезается: текст режется
+    до HTML-экранирования, чтобы не разорвать тег или сущность."""
+    body, urls = _message_body(msg, kind)
+    block = _wrap_message(msg, kind, username, account_id, body)
+    excess = _visible_len(block) - PAGE_TEXT_BUDGET
+    if excess > 0 and msg.text and msg.text not in _SYSTEM_MARKERS:
+        raw = html.unescape(msg.text)
+        keep = max(0, len(raw) - excess - _visible_len(TRUNCATED_MARK) - 20)
+        while True:
+            body = mono_links(html.escape(raw[:keep].rstrip())) + TRUNCATED_MARK
+            block = _wrap_message(msg, kind, username, account_id, body)
+            if _visible_len(block) <= PAGE_TEXT_BUDGET or keep == 0:
+                break
+            keep = max(0, keep - 100)
+    return block, urls
+
+
+def _split_pages(rendered: list) -> list[list]:
+    """Страницы истории: не больше `MESSAGES_PER_PAGE` сообщений и не длиннее
+    `PAGE_TEXT_BUDGET` (иначе Telegram отклонит экран целиком — так «Уведомления»
+    с длинными сообщениями модерации не открывались). Набираются от новых к старым,
+    чтобы последняя страница (открывается первой) была полной; страница 0 — самая старая."""
+    sep_len = _visible_len(CHAT_SEPARATOR) + 2
+    pages: list[list] = []
+    current: list = []
+    size = 0
+    for item in reversed(rendered):
+        length = _visible_len(item[0]) + sep_len
+        if current and (len(current) >= MESSAGES_PER_PAGE or size + length > PAGE_TEXT_BUDGET):
+            pages.append(current)
+            current, size = [], 0
+        current.insert(0, item)
+        size += length
+    if current:
+        pages.append(current)
+    pages.reverse()
+    return pages
+
+
 def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, object, list[str]]:
     l10n = fixer.l10n
     account_id = fixer.account.id
@@ -352,13 +454,9 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
         title = chat_kinds.SUPPORT_TITLE if kind == chat_kinds.SUPPORT else chat_kinds.SYSTEM_TITLE
         header = f"💬 <b>{html.escape(title)}</b>"
 
-    photo_urls: list[str] = []
-    #: Блоки экрана: сообщения (или строка «нет сообщений»); между ними — только прочерки.
-    blocks: list[str] = []
-
     if messages is None:
-        blocks.append("<i>⚠️ История недоступна (Playerok ограничил запрос).</i>")
-        chunk: list = []
+        blocks = ["<i>⚠️ История недоступна (Playerok ограничил запрос).</i>"]
+        photo_urls: list[str] = []
         pages = 1
         page = 0
     else:
@@ -366,65 +464,19 @@ def build_chat_view(fixer, chat, messages, page: int | None) -> tuple[str, objec
             (messages.messages if messages and messages.messages else []),
             key=lambda m: m.created_at or "",
         )
-        total = len(sorted_msgs)
-        pages = max(1, math.ceil(total / MESSAGES_PER_PAGE))
+        rendered = [_render_message(fixer, kind, username, account_id, msg) for msg in sorted_msgs]
+        page_list = _split_pages(rendered)
+        pages = max(1, len(page_list))
         if page is None:
             page = pages - 1
         page = min(max(page, 0), pages - 1)
-        chunk = sorted_msgs[page * MESSAGES_PER_PAGE:(page + 1) * MESSAGES_PER_PAGE]
-
-    if not chunk:
-        if messages is not None:
-            blocks.append("<i>Сообщений пока нет.</i>")
-    else:
-        for msg in chunk:
-            time_str = _fmt_time(msg.created_at)
-
-            if msg.text and msg.text in _SYSTEM_MARKERS:
-                msg_text = f"<i>{_SYSTEM_MARKERS[msg.text]}</i>"
-            elif msg.text:
-                msg_text = mono_links(html.escape(html.unescape(msg.text)))
-            elif msg.images or msg.file:
-                msg_text = "<i>(изображение)</i>"
-                # Одна картинка у Playerok приходит и в `images`, и в `file` (с разными ссылками) —
-                # раньше бот присылал её дважды. Берём `images`, а `file` — только если их нет.
-                urls = [getattr(img, "url", None) for img in (msg.images or [])]
-                urls = [u for u in urls if u] or [u for u in [getattr(msg.file, "url", None)] if u]
-                for url in urls:
-                    if url not in photo_urls:
-                        photo_urls.append(url)
-            elif chat_kinds.staff_event(msg):
-                who = html.escape(chat_kinds.staff_display_name(msg))
-                if chat_kinds.staff_event(msg) == "CHAT_STARTED":
-                    msg_text = f"<i>👀 Смотрим чат… ({who})</i>"
-                else:
-                    msg_text = f"<i>✅ Чат завершён ({who})</i>"
-            elif msg.event:
-                msg_text = f"<i>(системное событие: {html.escape(str(msg.event))})</i>"
-            else:
-                msg_text = "<i>(пустое сообщение)</i>"
-
-            # Лот, прикреплённый к сообщению: название жирным + ссылка моноширинным.
-            lot = getattr(msg, "item", None)
-            lot_slug = getattr(lot, "slug", None) if lot is not None else None
-            if lot_slug:
-                lot_url = f"https://playerok.com/products/{lot_slug}"
-                lot_name = html.escape(getattr(lot, "name", None) or lot_slug)
-                msg_text += f'\n🛍 <b>{lot_name}</b>\n<a href="{lot_url}"><code>{lot_url}</code></a>'
-
-            if msg.user and msg.user.id == account_id:
-                blocks.append(f"👤 <b>Вы</b> ({time_str}):\n{msg_text}")
-            elif chat_kinds.staff_event(msg):
-                blocks.append(f"{msg_text} ({time_str})")
-            elif chat_kinds.is_staff_message(msg):
-                sender = html.escape(chat_kinds.staff_display_name(msg))
-                blocks.append(f"🛟 <b>{sender}</b> ({time_str}):\n{msg_text}")
-            elif msg.user is None and kind != chat_kinds.PM:
-                sender = chat_kinds.SUPPORT_BOT if kind == chat_kinds.SUPPORT else chat_kinds.SYSTEM_SENDER
-                blocks.append(f"<b>{html.escape(sender)}</b> ({time_str}):\n{msg_text}")
-            else:
-                sender = html.escape(msg.user.username) if msg.user and msg.user.username else html.escape(username)
-                blocks.append(f"🛒 <b>{sender}</b> ({time_str}):\n{msg_text}")
+        chunk = page_list[page] if page_list else []
+        blocks = [block for block, _ in chunk] or ["<i>Сообщений пока нет.</i>"]
+        photo_urls = []
+        for _, urls in chunk:
+            for url in urls:
+                if url not in photo_urls:
+                    photo_urls.append(url)
 
     footer = []
     if pages > 1:

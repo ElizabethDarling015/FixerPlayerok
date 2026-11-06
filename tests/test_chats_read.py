@@ -319,3 +319,92 @@ def test_broken_chat_requested_once(monkeypatch):
     now[0] += ch.BROKEN_CHAT_TTL + 1
     assert _asyncio.run(ch._try_get_chat(fixer, "x")) is None
     assert calls == ["x", "x"]
+
+
+def _long_notifications(n, text_len=600):
+    from types import SimpleNamespace as _N
+    msgs = []
+    for i in range(n):
+        item = _N(slug=f"bd684d50db0b-cgpt-plus-lichnyy-akkaunt-{i}", name="🔑 ЧАТГПТ PLUS ⭐️ ЛИЧНЫЙ АККАУНТ ⚡️ АВТОВЫДАЧА")
+        msgs.append(_N(id=f"m{i}", text=f"{i:02d} Ваш товар заблокирован. <Причина> & " + "ж" * text_len, user=None,
+                       created_at=f"2026-11-0{1 + i // 10}T1{i % 10}:00:00.000Z", event=None, item=item, images=[],
+                       file=None, event_by_user=None, moderator=None, deal=None, buttons=[]))
+    return _N(messages=msgs)
+
+
+def _system_fixer():
+    from types import SimpleNamespace as _N
+    from fixer_helpers import make_fixer as _make_fixer
+    fixer = _make_fixer()
+    fixer.account = _N(id="me-id", profile=_N(support_chat_id="sup", system_chat_id="sys"))
+    return fixer
+
+
+def test_chat_view_pages_fit_telegram_limit():
+    """24 длинных уведомления: каждая страница влезает в лимит Telegram, ни одно не потеряно."""
+    from fixer.tg.handlers import chats as ch
+
+    fixer = _system_fixer()
+    messages = _long_notifications(24)
+    text, kb, _ = ch.build_chat_view(fixer, ch._pinned_stub("sys"), messages, None)
+    pages = int(text.split("Стр. ")[1].split("/")[1].split("<")[0])
+    assert pages > 3  # по 8 на страницу было бы 3 — и все не влезали
+    seen = []
+    for page in range(pages):
+        text, kb, _ = ch.build_chat_view(fixer, ch._pinned_stub("sys"), messages, page)
+        assert ch._visible_len(text) <= ch.TG_TEXT_LIMIT
+        seen += [i for i in range(24) if f"{i:02d} Ваш товар" in text]
+    assert seen == list(range(24))  # по порядку, от старых к новым
+    # Открывается последняя страница — с самым новым сообщением.
+    text, _, _ = ch.build_chat_view(fixer, ch._pinned_stub("sys"), messages, None)
+    assert "23 Ваш товар" in text and "&lt;Причина&gt; &amp;" in text
+
+
+def test_chat_view_truncates_huge_message():
+    """Одно сообщение длиннее страницы обрезается с пометкой, экран всё равно в лимите."""
+    from fixer.tg.handlers import chats as ch
+
+    fixer = _system_fixer()
+    messages = _long_notifications(2, text_len=6000)
+    for page in (None, 0):
+        text, _, _ = ch.build_chat_view(fixer, ch._pinned_stub("sys"), messages, page)
+        assert ch._visible_len(text) <= ch.TG_TEXT_LIMIT
+        assert "сообщение обрезано" in text
+        assert text.count("<b>") == text.count("</b>")  # разметка не порвана
+
+
+def test_chat_view_short_messages_keep_8_per_page():
+    """Короткие сообщения — как раньше, по 8 на страницу."""
+    from fixer.tg.handlers import chats as ch
+
+    fixer = _system_fixer()
+    messages = _long_notifications(16, text_len=10)
+    text, _, _ = ch.build_chat_view(fixer, ch._pinned_stub("sys"), messages, None)
+    assert "Стр. 2/2" in text
+    assert sum(f"{i:02d} Ваш товар" in text for i in range(16)) == 8
+
+
+def test_safe_edit_logs_rejected_text(monkeypatch):
+    """Telegram отклонил экран (не «не изменилось») — это видно в логе, а не тишина."""
+    import asyncio as _asyncio
+
+    from aiogram.exceptions import TelegramBadRequest
+
+    from fixer.tg.handlers import common
+
+    warnings = []
+    monkeypatch.setattr(common.logger, "warning", lambda msg, *a: warnings.append(msg.format(*a)))
+
+    class Msg:
+        photo = None
+
+        def __init__(self, error):
+            self.error = error
+
+        async def edit_text(self, *a, **k):
+            raise TelegramBadRequest(method=None, message=self.error)
+
+    _asyncio.run(common.safe_edit(Msg("Bad Request: message is not modified"), "x"))
+    assert warnings == []
+    _asyncio.run(common.safe_edit(Msg("Bad Request: message is too long"), "x"))
+    assert len(warnings) == 1 and "message is too long" in warnings[0]

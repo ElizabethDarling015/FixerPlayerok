@@ -23,8 +23,13 @@ async def safe_edit(message: Message, text: str, reply_markup=None) -> None:
         with suppress(Exception):
             await message.delete()
         return
-    with suppress(TelegramBadRequest):
+    try:
         await message.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        # «Не изменилось» — повторное нажатие, это нормально. Остальное (слишком длинный
+        # текст, сломанная разметка) раньше глоталось молча, и кнопка «ничего не делала».
+        if "message is not modified" not in str(exc):
+            logger.warning("Экран не обновлён — Telegram отклонил сообщение: {}", exc)
 
 
 def nav_row(l10n, back_cb: str | None = None) -> list[InlineKeyboardButton]:
