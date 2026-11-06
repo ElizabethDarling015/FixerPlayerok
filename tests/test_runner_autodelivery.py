@@ -120,3 +120,59 @@ def test_polled_payment_without_chat_loads_full_deal(env):
     env.runner._emit_item_paid(None, None, polled)
     (event,) = [e for e in drain_events(env.runner) if isinstance(e, events.ItemPaidEvent)]
     assert event.deal.chat is full_chat
+
+
+def _fresh_deal_404(env, fail_times):
+    """Сделка из поллинга без чата; `deal` первые `fail_times` раз отвечает 404."""
+    polled = make_deal(direction=ItemDealDirections.OUT)
+    full_chat = polled.chat
+    polled.chat = None
+    calls = []
+
+    def get_deal(deal_id):
+        calls.append(deal_id)
+        if len(calls) <= fail_times:
+            raise RuntimeError("Не удалось найти в базе данных запись с указанным айди")
+        return SimpleNamespace(**{**vars(polled), "chat": full_chat})
+
+    env.account.get_deal = get_deal
+    env.runner.paid_chat_retry_delays = (0, 0, 0)
+    return polled, full_chat, calls
+
+
+def _join_retries(runner):
+    for thread in runner._paid_retry_threads:
+        thread.join(timeout=5)
+
+
+def test_fresh_deal_404_retried_until_chat(env):
+    """Свежая сделка: `deal` сначала 404 — Runner повторяет в фоне и выдаёт с чатом, один раз."""
+    polled, full_chat, calls = _fresh_deal_404(env, fail_times=2)
+    env.runner._emit_item_paid(None, None, polled)
+    _join_retries(env.runner)
+    paid = [e for e in drain_events(env.runner) if isinstance(e, events.ItemPaidEvent)]
+    assert len(paid) == 1 and paid[0].deal.chat is full_chat
+    assert len(calls) == 3
+
+
+def test_fresh_deal_retry_stops_when_ws_delivers(env):
+    """Пока идут повторы, оплату с чатом принёс WebSocket — повтор останавливается, событие одно."""
+    polled, full_chat, calls = _fresh_deal_404(env, fail_times=99)
+    env.runner.paid_chat_retry_delays = (0.2, 0.2)
+    env.runner._emit_item_paid(None, None, polled)  # поллинг: 404, повтор в фоне
+    ws_deal = SimpleNamespace(**{**vars(polled), "chat": full_chat})
+    env.runner._emit_item_paid(full_chat, None, ws_deal)  # WebSocket — с чатом
+    _join_retries(env.runner)
+    paid = [e for e in drain_events(env.runner) if isinstance(e, events.ItemPaidEvent)]
+    assert len(paid) == 1 and paid[0].chat is full_chat
+    assert len(calls) == 1  # дальше повтор увидел, что оплата уже обработана
+
+
+def test_fresh_deal_never_found_emits_without_chat(env):
+    """Чат так и не нашёлся — одно событие без чата (автовыдача сообщит «Товар не выдан»)."""
+    polled, _, calls = _fresh_deal_404(env, fail_times=99)
+    env.runner._emit_item_paid(None, None, polled)
+    _join_retries(env.runner)
+    paid = [e for e in drain_events(env.runner) if isinstance(e, events.ItemPaidEvent)]
+    assert len(paid) == 1 and paid[0].deal.chat is None and paid[0].chat is None
+    assert len(calls) == 1 + 3

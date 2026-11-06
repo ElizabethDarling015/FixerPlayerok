@@ -68,7 +68,9 @@ class DigestModule(BaseModule):
 
         stock_lines = [l10n("digest_stock_line", name=name, stock=stocks.left_text(self.fixer, name))
                        for name in sorted(self.fixer.autodelivery_config.stocks, key=str.lower)]
-        stocks = l10n("digest_stocks_block", stocks="\n".join(stock_lines)) if stock_lines else ""
+        # Не `stocks`: так называется модуль выше, и одноимённая переменная делала его
+        # локальным именем — сводка падала с UnboundLocalError, как только есть склады.
+        stocks_block = l10n("digest_stocks_block", stocks="\n".join(stock_lines)) if stock_lines else ""
 
         return l10n(
             "digest_text",
@@ -78,7 +80,7 @@ class DigestModule(BaseModule):
             net=fmt_rub(t.net),
             refunds=t.refunds,
             balance=balance,
-            stocks=stocks,
+            stocks=stocks_block,
             uptime=self.fixer.uptime,
         )
 

@@ -59,6 +59,9 @@ REVIEWS_INTERVAL = 300.0
 #: Сделки: каждый цикл — только первая страница (новые сделки всегда сверху), весь список —
 #: раз в `DEALS_FULL_INTERVAL` секунд (изменения в старых сделках: подтверждение, спор, возврат).
 DEALS_FULL_INTERVAL = 600.0
+#: Повторные дозапросы свежей сделки без чата: паузы между попытками (сек., всего ~35 с).
+#: Playerok в первые секунды после оплаты отвечает на `deal` 404.
+PAID_CHAT_RETRY_DELAYS: tuple[float, ...] = (2.0, 3.0, 5.0, 10.0, 15.0)
 
 # Подписки WS по умолчанию: базовые чаты + seller-полезные item/chatCreated.
 _DEFAULT_WS_SUBSCRIPTIONS = (
@@ -147,6 +150,13 @@ class Runner:
         self._deals_full_at: float | None = None
         # In-memory дедуп `ItemPaidEvent` по deal_id (плюс SQLite-журнал, если настроен).
         self._paid_deal_ids: set[str] = set()
+        #: Проверка «уже обработана?» + отметка — одним шагом: оплату могут одновременно
+        #: заметить WebSocket, поллинг и повторный дозапрос сделки (каждый в своём потоке).
+        self._paid_lock = threading.RLock()
+        #: Паузы между повторными дозапросами свежей сделки без чата (сек.), см. `_emit_item_paid`.
+        self.paid_chat_retry_delays: tuple[float, ...] = PAID_CHAT_RETRY_DELAYS
+        #: Потоки повторных дозапросов (для тестов и диагностики).
+        self._paid_retry_threads: list[threading.Thread] = []
         self._ws = None
         self._executor = ThreadPoolExecutor(
             max_workers=5, 
@@ -257,7 +267,7 @@ class Runner:
             return None
         return getattr(self.autodelivery_manager, "ledger", None)
 
-    def _emit_item_paid(self, chat, message, deal) -> None:
+    def _emit_item_paid(self, chat, message, deal, *, fetch_chat: bool = True) -> None:
         """
         Эмитит `ItemPaidEvent` не более одного раза на сделку.
 
@@ -267,20 +277,30 @@ class Runner:
         Сделка из списка сделок (поллинг) приходит без чата: если первой оплату заметил поллинг
         (например, WebSocket переподключался), автовыдача и ночное сообщение молча пропускали её —
         им некуда писать. Поэтому без чата сделка дозапрашивается целиком.
+
+        Свежую сделку Playerok в первые секунды после оплаты не отдаёт (`deal` → 404, в логе
+        03.11 — через 0,1 с после оплаты). Тогда оплата не отмечается обработанной, а сделка
+        дозапрашивается ещё несколько раз в фоне (`paid_chat_retry_delays`); если за это время
+        оплату с чатом принёс WebSocket — повтор просто останавливается. Только если чат так и
+        не нашёлся, событие уходит без чата (автовыдача сообщит «Товар не выдан»).
         """
         deal_id = deal.id if deal and deal.id else None
-        if deal_id and chat is None and getattr(deal, "chat", None) is None \
-                and deal_id not in self._paid_deal_ids:
-            try:
-                full = self.account.get_deal(deal_id)
-                if full is not None and getattr(full, "chat", None) is not None:
-                    deal = full
-            except Exception:
-                logger.warning("Не удалось дозапросить сделку %s (нужен чат для выдачи)", deal_id, exc_info=True)
+        if fetch_chat and deal_id and chat is None and getattr(deal, "chat", None) is None:
+            with self._paid_lock:
+                if deal_id in self._paid_deal_ids:
+                    return
+            full = self._fetch_deal_with_chat(deal_id)
+            if full is None:
+                if self.paid_chat_retry_delays:
+                    self._start_paid_chat_retry(message, deal)
+                    return
+            else:
+                deal = full
         if deal_id:
-            if deal_id in self._paid_deal_ids:
-                return
-            self._paid_deal_ids.add(deal_id)
+            with self._paid_lock:
+                if deal_id in self._paid_deal_ids:
+                    return
+                self._paid_deal_ids.add(deal_id)
             ledger = self._delivery_ledger()
             if ledger is not None:
                 item_name = deal.item.name if deal.item else None
@@ -291,12 +311,53 @@ class Runner:
         logger.info("Оплата сделки %s (чат %s) — событие ItemPaid", deal_id or "?", chat_id or "не найден")
         self._event_queue.put(events.ItemPaidEvent(self, chat, message, deal))
 
+    def _fetch_deal_with_chat(self, deal_id: str, attempt: int = 0):
+        """Сделка целиком, если у неё уже есть чат; иначе `None` (404 у свежей сделки — норма)."""
+        try:
+            full = self.account.get_deal(deal_id)
+        except Exception as exc:
+            logger.info("Сделка %s пока недоступна (%s)%s", deal_id, exc,
+                        " — повторю чуть позже" if attempt < len(self.paid_chat_retry_delays) else "")
+            return None
+        if full is not None and getattr(full, "chat", None) is not None:
+            return full
+        return None
+
+    def _start_paid_chat_retry(self, message, deal) -> None:
+        thread = threading.Thread(target=self._retry_paid_chat, args=(message, deal),
+                                  name=f"paid-retry-{deal.id[:8]}", daemon=True)
+        self._paid_retry_threads.append(thread)
+        thread.start()
+
+    def _retry_paid_chat(self, message, deal) -> None:
+        """Фоновый дозапрос свежей сделки, пока Playerok не начнёт её отдавать."""
+        deal_id = deal.id
+        try:
+            for attempt, delay in enumerate(self.paid_chat_retry_delays, start=1):
+                time.sleep(delay)
+                with self._paid_lock:
+                    if deal_id in self._paid_deal_ids:
+                        logger.debug("Оплата сделки %s уже обработана (WebSocket) — дозапрос не нужен", deal_id)
+                        return
+                full = self._fetch_deal_with_chat(deal_id, attempt)
+                if full is not None:
+                    logger.info("Сделка %s получена с чатом с попытки %d", deal_id, attempt + 1)
+                    self._emit_item_paid(full.chat, message, full, fetch_chat=False)
+                    return
+            logger.warning("Не удалось получить чат сделки %s за %.0f с — событие без чата",
+                           deal_id, sum(self.paid_chat_retry_delays))
+            self._emit_item_paid(None, message, deal, fetch_chat=False)
+        except Exception:
+            logger.exception("Сбой повторного дозапроса сделки %s", deal_id)
+            self._emit_item_paid(None, message, deal, fetch_chat=False)
+
     def _seed_paid_deal(self, deal) -> None:
         """
         Регистрирует уже оплаченную сделку из первого снимка поллинга как `seen_paid` — без события
         и без выдачи (оплата произошла до запуска `Runner`, выдавать товар задним числом опасно).
         """
-        self._paid_deal_ids.add(deal.id)
+        with self._paid_lock:
+            self._paid_deal_ids.add(deal.id)
         ledger = self._delivery_ledger()
         if ledger is not None:
             item_name = deal.item.name if deal.item else None

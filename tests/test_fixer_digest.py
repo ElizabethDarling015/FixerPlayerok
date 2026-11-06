@@ -124,3 +124,15 @@ def test_next_run_follows_time_setting():
     second = module._next_run_at()
     assert (first.hour, first.minute) == (6, 0)
     assert (second.hour, second.minute) == (18, 30)
+
+
+def test_digest_with_stocks_builds(monkeypatch):
+    """Со складами автовыдачи сводка строится (раньше переменная `stocks` закрывала модуль —
+    UnboundLocalError, и ни сводка в 21:00, ни «Статистика» её не показывали)."""
+    from fixer.modules import digest as digest_mod
+
+    module, fixer = make_module()
+    monkeypatch.setattr(fixer.autodelivery_config, "stocks", {"GoLand": "storage/stock/goland.txt"})
+    monkeypatch.setattr(digest_mod.stocks, "left_text", lambda fixer_, name: "7 шт.")
+    text = asyncio.run(module.build_digest())
+    assert "Остатки складов" in text and "GoLand" in text and "7 шт." in text
