@@ -441,6 +441,38 @@ STRINGS = {
     # --- Global toggles ---
     "gl_placeholder": "⏳ Coming soon",
     "gl_title": "🎛 <b>Global toggles</b>\n\nTap a module to enable or disable it:",
+    "gl_btn_read_all": "📖 Read all",
+    "gl_btn_read_all_n": "📖 Read all ({count})",
+
+    # --- «📖 Read all» ---
+    "ra_searching": "⏳ Looking for chats with unread messages…",
+    "ra_confirm": (
+        "📖 <b>Read all</b>\n\n"
+        "Chats with unread messages: <b>{count}</b>\n"
+        "{chats}\n\n"
+        "Mark them as read? This can't be undone on Playerok."
+    ),
+    "ra_more": "…and {count} more",
+    "ra_btn_go": "✅ Read",
+    "ra_btn_cancel": "❌ Cancel",
+    "ra_progress": "⏳ Marking as read… {done}/{total}",
+    "ra_done": "✅ Chats marked as read: <b>{count}</b>.",
+    "ra_done_partial": "✅ Marked as read: <b>{ok}</b> of {total}.\n⚠️ Failed: {failed} — see the log.",
+    "ra_none": "✅ No unread messages.",
+    "ra_busy": "⏳ Already marking chats as read — please wait.",
+    "ra_offline": "⚠️ Playerok is not connected.",
+    "ra_search_failed": "⚠️ Couldn't get the chat list from Playerok, see the log.",
+
+    # --- Digest time ---
+    "dg_btn_time": "🕒 {time}",
+    "dg_time_view": (
+        "🕒 <b>Daily digest time</b>\n\n"
+        "Now: <b>{time}</b> ({tz})\n\n"
+        "Send the new time as a message, e.g. <code>20:30</code>."
+    ),
+    "dg_time_module_off": "<i>The digest is off — turn on «Daily digest» to receive it.</i>",
+    "dg_time_saved": "✅ The digest will arrive at <b>{time}</b>.",
+    "dg_time_bad": "Couldn't read the time. Use HH:MM, e.g. 20:30.",
 
     # --- Statistics ---
     "st_title": (

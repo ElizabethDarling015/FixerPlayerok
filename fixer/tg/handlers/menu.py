@@ -22,9 +22,11 @@ router = Router(name="menu")
 #: Порядок модулей в подменю переключателей (имена совпадают с полями `ModulesSettings`).
 #: Порядок кнопок в «Глобальных переключателях» (по две в ряд; «night» — своим рядом с «✏️ Текст»).
 MODULE_NAMES = ("autoraise", "autodelivery", "digest", "night")
-#: Где в «Глобальных переключателях» стоят заглушки «⏳ Скоро» (на месте удалённых тумблеров
-#: «Вечный онлайн» и «Быстрые ответы»): после этих модулей — чтобы ряды остались парами.
-PLACEHOLDERS_AFTER = ("autoraise", "autodelivery")
+#: Где в «Глобальных переключателях» стоят заглушки «⏳ Скоро» (на месте удалённого тумблера
+#: «Вечный онлайн»): после этих модулей — чтобы ряды остались парами.
+PLACEHOLDERS_AFTER = ("autoraise",)
+#: Кнопки рядом с тумблером модуля: «📖 Прочитать все (N)» и «🕒 ЧЧ:ММ» (время сводки).
+COMPANIONS_AFTER = {"autodelivery": "read_all", "digest": "digest_time"}
 
 #: Файл-флаг: каким чатам уже установили reply-клавиатуру (для миграции).
 _KB_STATE_FILE = Path(STORAGE_DIR) / "tg_reply_keyboard.json"
@@ -133,6 +135,20 @@ def build_main_menu(fixer) -> tuple[str, object]:
     builder.adjust(2, 2, 2, 2, 2)
     return text, builder.as_markup()
 
+def unread_chats_count(fixer) -> int:
+    """Сколько чатов с непрочитанным — счётчик профиля Playerok (обновляется при каждом опросе)."""
+    account = getattr(fixer, "account", None)
+    profile = getattr(account, "profile", None) if account is not None else None
+    count = getattr(profile, "unread_chats_counter", None) if profile is not None else None
+    return count if isinstance(count, int) and count > 0 else 0
+
+def read_all_button_text(fixer) -> str:
+    """«📖 Прочитать все (7)»; без числа, если непрочитанных нет."""
+    count = unread_chats_count(fixer)
+    if count:
+        return fixer.l10n("gl_btn_read_all_n", count=count)
+    return fixer.l10n("gl_btn_read_all")
+
 def build_toggles_menu(fixer) -> tuple[str, object]:
     """Подменю «Глобальные переключатели»: тумблеры всех модулей."""
     l10n = fixer.l10n
@@ -144,6 +160,11 @@ def build_toggles_menu(fixer) -> tuple[str, object]:
         builder.button(text=f"{on_off(l10n, enabled)} {l10n('module_' + name)}", callback_data=f"mod:{name}")
         if name in PLACEHOLDERS_AFTER:
             builder.button(text=l10n("gl_placeholder"), callback_data="noop")
+        companion = COMPANIONS_AFTER.get(name)
+        if companion == "read_all":
+            builder.button(text=read_all_button_text(fixer), callback_data="ra")
+        elif companion == "digest_time":
+            builder.button(text=l10n("dg_btn_time", time=fixer.settings.digest.time), callback_data="dg:time")
     builder.adjust(2)
     builder.row(
         InlineKeyboardButton(text=f"{on_off(l10n, fixer.settings.modules.night)} {l10n('module_night')}",
