@@ -158,7 +158,7 @@ def build_screen(fixer, now: datetime.datetime | None = None) -> tuple[str, Inli
                      else _btn(l10n("up_btn_nint", value=_minutes(cfg.night_interval)), "up:in:nint"))
         rows.append([night_btn, _btn(l10n("up_btn_nl", value=_limit(cfg.night_limit, l10n)), "up:in:nl")])
     rows.append([_btn(l10n("up_btn_lots", count=len(cfg.items)), "up:l:0"), _btn(l10n("ld_btn_refresh"), "up:r")])
-    rows.append(nav_row(l10n, "sys"))
+    rows.append(nav_row(l10n))
     return "\n".join(lines), _kb(rows)
 
 

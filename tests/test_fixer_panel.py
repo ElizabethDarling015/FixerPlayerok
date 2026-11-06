@@ -22,9 +22,9 @@ def test_main_menu_contains_status_and_sections():
     assert "Online" in text  # строка подключения
     # Тумблеры модулей и разделы ЧС/быстрых ответов/уведомлений — в «Настройках».
     assert not any(cb.startswith("mod:") for cb in callbacks)
-    for section in ("chats", "dw", "it", "last_deals", "ad", "wd", "pf", "pl", "st", "sys"):
+    for section in ("chats", "dw", "it", "last_deals", "ad", "wd", "up", "pl", "st", "sys"):
         assert section in callbacks
-    assert "bl" not in callbacks
+    assert "bl" not in callbacks and "pf" not in callbacks
 
 
 def test_menu_layout_autodelivery_main_blacklist_settings():
@@ -41,7 +41,7 @@ def test_menu_layout_autodelivery_main_blacklist_settings():
     assert "🧩 Модули" in [b.text for row in markup.inline_keyboard for b in row]
     _, markup = build_system_menu(fixer)
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
-    assert rows[0] == ["gl", "bl"] and ["up", "noop"] in rows
+    assert rows[0] == ["gl", "bl"] and ["pf", "noop"] in rows
     assert all(len(row) == 2 for row in rows[:-1]) and "ad" not in sum(rows, [])
     _, markup = build_blacklist_menu(fixer)
     assert [b.callback_data for b in markup.inline_keyboard[-1]] == ["sys", "menu"]
@@ -50,10 +50,10 @@ def test_menu_layout_autodelivery_main_blacklist_settings():
 
 
 def test_main_menu_button_order():
-    """Ряды: «Профиль»+«Модули», «Статистика»+«Настройки»; «Сводки сейчас» нет."""
+    """Ряды: «Автоподнятие»+«Модули», «Статистика»+«Настройки»; «Сводки сейчас» нет."""
     _, markup = build_main_menu(make_fixer())
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
-    assert ["pf", "pl"] in rows and ["st", "sys"] in rows
+    assert ["up", "pl"] in rows and ["st", "sys"] in rows
     assert "digest:now" not in [cb for row in rows for cb in row]
 
 
@@ -182,3 +182,28 @@ def test_no_blank_line_before_separator():
     for strings in (ru.STRINGS, en.STRINGS):
         offenders = [key for key, text in strings.items() if "\n\n━" in text]
         assert not offenders, offenders
+
+
+def test_started_text_lists_toggles_in_russian():
+    """В «FixerPlayerok запущен» — включённые переключатели по-русски, не digest/night."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fixer.tg.notifications import Notifier
+
+    fixer = make_fixer()
+    fixer.settings.modules.autodelivery = False
+    fixer.settings.modules.digest = True
+    fixer.settings.modules.night = True
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat_id, text, reply_markup=None, **_):
+            sent.append(text)
+            return SimpleNamespace(message_id=1, chat=SimpleNamespace(id=chat_id))
+
+    fixer.account = SimpleNamespace(username="Bez Limit", profile=None)
+    notifier = Notifier(fixer, Bot(), SimpleNamespace(all_ids={1}))
+    asyncio.run(notifier.notify_started(missed_deals=[]))
+    assert "🎛 Включено: Сводка дня, Ночное сообщение" in sent[0]
+    assert "digest" not in sent[0] and "Модули" not in sent[0]

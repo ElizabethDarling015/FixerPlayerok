@@ -212,7 +212,7 @@ def test_screen_position_mode():
     ]
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
     assert rows[0] == ["up:on", "up:mode"] and ["up:in:chk", "up:in:pos"] in rows
-    assert ["up:in:cd", "up:streak"] in rows and rows[-1] == ["sys", "menu"]
+    assert ["up:in:cd", "up:streak"] in rows and rows[-1] == ["menu"]  # из главного меню
     assert "up:in:nf" not in sum(rows, [])  # ночь выключена — её кнопок нет
 
 

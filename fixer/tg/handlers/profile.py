@@ -136,7 +136,7 @@ def build_profile(l10n, profile, tz=None, counts: dict | None = None) -> tuple[s
 
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text=l10n("ld_btn_refresh"), callback_data="pf"),
-                *nav_row(l10n))
+                *nav_row(l10n, "sys"))
     return "\n".join(lines), builder.as_markup()
 
 
@@ -159,7 +159,7 @@ async def cb_profile(query: CallbackQuery, fixer) -> None:
     except Exception as exc:
         logger.exception("[profile] Не удалось загрузить профиль")
         builder = InlineKeyboardBuilder()
-        builder.row(InlineKeyboardButton(text=l10n("ld_btn_refresh"), callback_data="pf"), *nav_row(l10n))
+        builder.row(InlineKeyboardButton(text=l10n("ld_btn_refresh"), callback_data="pf"), *nav_row(l10n, "sys"))
         await safe_edit(query.message, l10n("pf_title") + "\n" + SEPARATOR + "\n"
                         + l10n("pf_failed", error=html.escape(str(exc)[:200])), builder.as_markup())
         return

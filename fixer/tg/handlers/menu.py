@@ -126,8 +126,8 @@ def build_main_menu(fixer) -> tuple[str, object]:
     # Ряд 3: Автовыдача + вывод средств (чёрный список — в «Настройках»)
     builder.button(text=l10n("menu_section_autodelivery"), callback_data="ad")
     builder.button(text=l10n("btn_withdraw"), callback_data="wd")
-    # Ряд 4: Профиль + Модули (плагины из папки plugins/)
-    builder.button(text=l10n("menu_section_profile"), callback_data="pf")
+    # Ряд 4: Автоподнятие + Модули (плагины из папки plugins/); профиль — в «Настройках»
+    builder.button(text=l10n("menu_section_autoraise"), callback_data="up")
     builder.button(text=l10n("menu_section_plugins"), callback_data="pl")
     # Ряд 5: Статистика (со сводкой дня) + Настройки
     builder.button(text=l10n("menu_section_stats"), callback_data="st")

@@ -677,7 +677,7 @@ STRINGS = {
         "💰 Balance: <b>{balance}</b>\n"
         "🌙 Missed deals: <b>{missed_deals}</b>\n"
         "📩 New messages: <b>{unread_messages}</b>\n"
-        "🧩 Modules: {modules}"
+        "🎛 Enabled: {modules}"
     ),
     "notif_new_deal": (
         '🛒 <b>New deal</b>\n'

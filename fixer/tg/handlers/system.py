@@ -34,7 +34,7 @@ def build_system_menu(fixer) -> tuple[str, object]:
     builder.button(text=l10n("menu_section_autoresponse"), callback_data="ar")
     builder.button(text=l10n("menu_section_notifications"), callback_data="nt")
 
-    builder.button(text=l10n("menu_section_autoraise"), callback_data="up")
+    builder.button(text=l10n("menu_section_profile"), callback_data="pf")
     builder.button(text=l10n("gl_placeholder"), callback_data="noop")  # заглушка — ровно по две в ряд
     builder.button(text=l10n("sys_btn_logs"), callback_data="sys:logs")
     builder.button(text=l10n("sys_btn_backup"), callback_data="bk")
@@ -65,7 +65,7 @@ def build_system_menu(fixer) -> tuple[str, object]:
         "• 🚫 Чёрный список — покупатели, о покупках которых приходит предупреждение\n"
         "• 💬 Быстрые ответы — заготовки для покупателей: <code>!!команда</code> в чате отправляет готовый текст\n"
         "• 🔔 Уведомления — выбор типов уведомлений\n"
-        "• ⬆️ Автоподнятие — поднимать отмеченные премиум-лоты по месту или по таймеру\n"
+        "• 👤 Профиль — аккаунт Playerok: рейтинг, баланс, лоты и продажи\n"
         "• 📄 Логи — журнал бота с фильтрами и скачиванием\n"
         "• 💾 Бэкап конфигов — экспорт и импорт настроек одним архивом\n"
         f"{conn_hint}\n"
@@ -657,7 +657,7 @@ async def cb_test_started(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
     text = build_started_text(
         l10n, username="seller", balance="15 230 ₽", missed_deals=2, unread_messages=3,
-        modules="autodelivery, autoraise, digest", connected=True,
+        modules="Авто-выдача, Автоподнятие, Сводка дня", connected=True,
     )
     await query.message.answer(text, reply_markup=with_test_close(l10n, started_keyboard(l10n)))
     await query.answer("🐦 Отправлено отдельным сообщением")

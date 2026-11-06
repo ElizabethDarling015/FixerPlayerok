@@ -1527,8 +1527,11 @@ class Notifier:
         profile = getattr(account, "profile", None)
         balance = profile.balance.format_balance(detailed=True) if profile is not None and profile.balance is not None else "?"
         modules_settings = self.fixer.settings.modules
+        # Включённые «Глобальные переключатели» — по-русски, как на кнопках (раньше — внутренние
+        # имена digest/night, которые путались с разделом «🧩 Модули» с плагинами).
         modules = ", ".join(
-            name for name in type(modules_settings).model_fields if getattr(modules_settings, name)
+            self.fixer.l10n("module_" + name)
+            for name in type(modules_settings).model_fields if getattr(modules_settings, name)
         ) or "—"
 
         # Считаем пропущенные сделки и помечаем их, чтобы Runner не прислал дубли

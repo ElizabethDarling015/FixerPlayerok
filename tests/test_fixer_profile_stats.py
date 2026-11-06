@@ -46,7 +46,7 @@ def test_profile_screen():
                  "🛒 Продажи: <b>40</b> · ✅ завершено 36 · ⏳ в работе 2 · ↩️ возвратов 2",
                  "🛍 Покупки: <b>—</b>"):
         assert part in text, part
-    assert [b.callback_data for b in markup.inline_keyboard[0]] == ["pf", "menu"]
+    assert [b.callback_data for b in markup.inline_keyboard[0]] == ["pf", "sys", "menu"]  # профиль — в «Настройках»
 
 
 def test_blocked_profile_line():
