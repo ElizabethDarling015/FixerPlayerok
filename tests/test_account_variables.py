@@ -84,3 +84,24 @@ def test_pagination_cursor_passed_through():
     account.get_chats(count=10, after_cursor="cursor-1")
     _, variables = account._persisted_query.call_args.args
     assert variables["pagination"] == {"first": 10, "after": "cursor-1"}
+
+
+def test_count_items_variables_like_site():
+    """countItems: тот же filter, что у страницы лота на сайте (HAR 06.11.2026)."""
+    account = make_account()
+    account._persisted_query = MagicMock(return_value={"countItems": 313})
+    assert account.count_items("g-1", "c-1", premium=True) == 313
+    operation, variables = account._persisted_query.call_args.args
+    assert operation == "countItems"
+    assert variables == {"filter": {"gameId": "g-1", "gameCategoryId": "c-1", "priority": "PREMIUM",
+                                    "status": ["APPROVED"]}}
+    account.count_items("g-1", "c-1")
+    assert "priority" not in account._persisted_query.call_args.args[1]["filter"]
+
+
+def test_count_items_text_matches_hash():
+    """Текст запроса совпадает с хэшем сайта — APQ-фолбэк не получит «hash mismatch»."""
+    import hashlib
+
+    from playerokapi.graphql_queries import PERSISTED_QUERIES, QUERY_TEXTS
+    assert hashlib.sha256(QUERY_TEXTS["countItems"].encode()).hexdigest() == PERSISTED_QUERIES["countItems"]

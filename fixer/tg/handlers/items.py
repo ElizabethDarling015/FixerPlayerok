@@ -171,7 +171,9 @@ def format_until(iso: str | None, tz=None) -> str | None:
     return dt.astimezone(tz).strftime("%d.%m.%Y в %H:%M") if dt is not None else None
 
 
-def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", notice: str | None = None):
+def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", notice: str | None = None,
+                    counts: tuple[int | None, int | None] | None = None):
+    """`counts` — (всего лотов в разделе, из них премиум) для строки «Место в выдаче»."""
     status = status_name(item) or "?"
     priority = getattr(getattr(item, "priority", None), "name", None)
     lines = [l10n("it_card_title", name=html.escape(item.name or "?")),
@@ -184,6 +186,13 @@ def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", no
         lines.append(l10n("it_card_until", until=until))
     lines.append(l10n("it_card_stats", views=getattr(item, "views_counter", None) or 0,
                       deals=getattr(item, "deals_counter", None) or 0))
+    place = getattr(item, "sequence", None)
+    if place and status == "APPROVED":
+        total, premium = counts or (None, None)
+        if total and premium is not None:
+            lines.append(l10n("it_card_place", place=place, total=total, premium=premium))
+        else:
+            lines.append(l10n("it_card_place_short", place=place))
     reason = getattr(item, "status_description", None)
     if reason:
         lines.append(l10n("it_card_reason", reason=html.escape(reason.strip())))
@@ -294,6 +303,35 @@ async def _load_item(fixer, item_id: str):
     return await asyncio.to_thread(fixer.account.get_item, id=item_id)
 
 
+#: Сколько секунд держать число лотов раздела: место меняется постоянно, а общее число — медленно.
+SECTION_COUNTS_TTL = 60.0
+_section_counts: dict[tuple[str, str], tuple[float, tuple[int | None, int | None]]] = {}
+
+
+async def _section_counts_for(fixer, item) -> tuple[int | None, int | None] | None:
+    """(всего одобренных лотов раздела, из них премиум) — для «Место в выдаче: 17 из 401».
+    Сайт на странице лота делает те же два запроса `countItems`. Ошибка — без чисел."""
+    if status_name(item) != "APPROVED" or not getattr(item, "sequence", None):
+        return None
+    game_id = getattr(getattr(item, "game", None), "id", None)
+    category_id = getattr(getattr(item, "category", None), "id", None)
+    if not game_id or not category_id:
+        return None
+    key = (game_id, category_id)
+    cached = _section_counts.get(key)
+    if cached is not None and time.monotonic() - cached[0] < SECTION_COUNTS_TTL:
+        return cached[1]
+    try:
+        total, premium = await asyncio.gather(
+            asyncio.to_thread(fixer.account.count_items, game_id, category_id),
+            asyncio.to_thread(fixer.account.count_items, game_id, category_id, True))
+    except Exception as exc:
+        logger.debug("[items] Не удалось узнать число лотов раздела: {}", exc)
+        return None
+    _section_counts[key] = (time.monotonic(), (total, premium))
+    return total, premium
+
+
 async def show_card(message, fixer, item_id: str, notice: str | None = None, state=None, item=None) -> None:
     """Карточка лота. С `state` — `message` это ваше сообщение: оно удаляется, а карточка
     показывается в сообщении бота, где шла правка. С `item` — карточка по уже известным
@@ -303,8 +341,9 @@ async def show_card(message, fixer, item_id: str, notice: str | None = None, sta
     if item is None:
         text, markup = fixer.l10n("it_not_found"), None
     else:
+        counts = await _section_counts_for(fixer, item)
         text, markup = build_item_card(fixer.l10n, item, _autodelivery_state(fixer, item),
-                                       seller_tz(fixer.settings), _back_for(item), notice)
+                                       seller_tz(fixer.settings), _back_for(item), notice, counts)
     if state is not None:
         await show_in_panel(message, state, text, markup)
     else:

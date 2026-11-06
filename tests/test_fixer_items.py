@@ -373,3 +373,49 @@ async def test_comment_saved_into_data_field_like_site():
     await items_panel.on_edit_value(Msg(), State(), fixer)
     assert fixer.account.calls == [("update", "it-1", {"data_fields": {"f-1": "Новая ссылка"}})]
     assert "Новая ссылка" in edits[-1] and "На модерации" in edits[-1]
+
+
+def _placed(i=1, status=ItemStatuses.APPROVED, sequence=17):
+    return lot(i, status=status, sequence=sequence,
+               game=SimpleNamespace(id="g-1", name="ЧатГПТ"), category=SimpleNamespace(id="c-1", name="Аккаунты"))
+
+
+def test_card_shows_place_with_section_counts():
+    """Место в выдаче (`sequence`) и сколько лотов в разделе — как в «17/401» у сайта."""
+    l10n = make_fixer().l10n
+    text, _ = items_panel.build_item_card(l10n, _placed(), "выкл", counts=(401, 313))
+    assert "📍 Место в выдаче: <b>17</b> из 401 · премиум-лотов: 313" in text
+    text, _ = items_panel.build_item_card(l10n, _placed(), "выкл")  # числа раздела не получены
+    assert "📍 Место в выдаче: <b>17</b>" in text and " из " not in text.split("📍")[1].split("\n")[0]
+    for status in (ItemStatuses.DISCONTINUED, ItemStatuses.BLOCKED):  # не в выдаче — строки нет
+        text, _ = items_panel.build_item_card(l10n, _placed(status=status), "выкл", counts=(401, 313))
+        assert "Место в выдаче" not in text
+
+
+def test_section_counts_requested_once_per_minute(monkeypatch):
+    """Число лотов раздела: два запроса `countItems` (всего и премиум), потом минуту из памяти."""
+    fixer = make_fixer()
+    calls = []
+
+    def count_items(game_id, category_id, premium=False):
+        calls.append((game_id, category_id, premium))
+        return 313 if premium else 401
+
+    fixer.account.count_items = count_items
+    monkeypatch.setattr(items_panel, "_section_counts", {})
+    assert asyncio.run(items_panel._section_counts_for(fixer, _placed())) == (401, 313)
+    assert asyncio.run(items_panel._section_counts_for(fixer, _placed(2))) == (401, 313)
+    assert sorted(calls) == [("g-1", "c-1", False), ("g-1", "c-1", True)]
+    # Снятый лот — без запросов.
+    assert asyncio.run(items_panel._section_counts_for(fixer, _placed(3, status=ItemStatuses.DISCONTINUED))) is None
+
+
+def test_section_counts_failure_is_quiet(monkeypatch):
+    fixer = make_fixer()
+
+    def count_items(*a, **k):
+        raise RuntimeError("502")
+
+    fixer.account.count_items = count_items
+    monkeypatch.setattr(items_panel, "_section_counts", {})
+    assert asyncio.run(items_panel._section_counts_for(fixer, _placed())) is None

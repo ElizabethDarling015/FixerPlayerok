@@ -1186,6 +1186,19 @@ class Account:
         data = self._persisted_query("items", variables)
         return parser.item_profile_list(data.get("items"))
 
+    def count_items(self, game_id: str, game_category_id: str, premium: bool = False) -> int | None:
+        """
+        Сколько одобренных лотов в разделе (игра + категория) — как на странице лота у сайта.
+
+        :param premium: Только лоты с премиум-продвижением.
+        """
+        flt: dict = {"gameId": game_id, "gameCategoryId": game_category_id}
+        if premium:
+            flt["priority"] = "PREMIUM"
+        flt["status"] = ["APPROVED"]
+        data = self._persisted_query("countItems", {"filter": flt})
+        return data.get("countItems")
+
     def get_item(self, id: str | None = None, slug: str | None = None) -> types.MyItem | types.Item | None:
         """
         Получает лот по ID или по имени страницы (`slug`).

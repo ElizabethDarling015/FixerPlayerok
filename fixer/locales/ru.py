@@ -39,6 +39,8 @@ STRINGS = {
     "it_card_price": "💰 <b>{price} ₽</b> · {status} · {priority}",
     "it_card_until": "🗓 В продаже до {until}",
     "it_card_stats": "👁 Просмотров: {views} · 🛒 Продаж: {deals}",
+    "it_card_place": "📍 Место в выдаче: <b>{place}</b> из {total} · премиум-лотов: {premium}",
+    "it_card_place_short": "📍 Место в выдаче: <b>{place}</b>",
     "it_card_reason": "⚠️ <b>Причина:</b> {reason}",
     "it_card_comment": "💬 <b>Комментарий:</b>\n<blockquote expandable>{comment}</blockquote>",
     "it_card_no_comment": "💬 Комментария нет",
