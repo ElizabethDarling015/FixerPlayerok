@@ -414,7 +414,7 @@ STRINGS = {
     "menu_section_autoresponse": "💬 Quick replies",
     "menu_section_blacklist": "🚫 Blacklist",
     "menu_section_notifications": "🔔 Notifications",
-    "menu_section_plugins": "🧩 Plugins",
+    "menu_section_plugins": "🧩 Modules",
     "menu_section_settings": "⚙️ Settings",
     "btn_reply_menu": "Menu",
     "module_autodelivery": "Auto-delivery",

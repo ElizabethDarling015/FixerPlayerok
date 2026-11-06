@@ -414,7 +414,7 @@ STRINGS = {
     "menu_section_autoresponse": "💬 Быстрые ответы",
     "menu_section_blacklist": "🚫 Чёрный список",
     "menu_section_notifications": "🔔 Уведомления",
-    "menu_section_plugins": "🧩 Плагины",
+    "menu_section_plugins": "🧩 Модули",
     "menu_section_settings": "⚙️ Настройки",
     "btn_reply_menu": "Меню",
     "module_autodelivery": "Авто-выдача",
@@ -1026,23 +1026,23 @@ STRINGS = {
     "test_page_1": "📄 <b>Страница 1:</b> сообщения, поддержка, сделки",
     "test_page_2": "📄 <b>Страница 2:</b> проблемы, модули, служебные",
 
-    # --- Плагины ---
-    "pl_title": "🧩 <b>Плагины</b>\n\nЗагружены из папки <code>plugins/</code>:",
-    "pl_no_plugins": "Плагины не найдены.",
+    # --- Модули (плагины из папки plugins/) ---
+    "pl_title": "🧩 <b>Модули</b>\n\nЗагружены из папки <code>plugins/</code>:",
+    "pl_no_plugins": "Модули не найдены.",
     "pl_line": "{state} {name} <i>{version}</i>",
-    "pl_btn_install": "➕ Установить плагин",
+    "pl_btn_install": "➕ Установить модуль",
     "pl_install_warning": (
-        "⚠️ <b>Внимание!</b> Плагин — это исполняемый Python-код с полным доступом к вашему "
-        "аккаунту и серверу. Устанавливайте только плагины из доверенных источников.\n\n"
-        "Отправьте файл <code>.py</code>, чтобы установить плагин."
+        "⚠️ <b>Внимание!</b> Модуль — это исполняемый Python-код с полным доступом к вашему "
+        "аккаунту и серверу. Устанавливайте только модули из доверенных источников.\n\n"
+        "Отправьте файл <code>.py</code>, чтобы установить модуль."
     ),
-    "pl_installed": "✅ Плагин «{name}» установлен и загружен.",
-    "pl_install_failed": "❌ Не удалось установить плагин: {error}",
-    "pl_toggled_on": "Плагин «{name}» включён.",
-    "pl_toggled_off": "Плагин «{name}» выключен.",
-    "pl_delete_confirm": "Удалить плагин «{name}»? Его хендлеры будут выгружены, файл удалён из папки plugins/.",
+    "pl_installed": "✅ Модуль «{name}» установлен и загружен.",
+    "pl_install_failed": "❌ Не удалось установить модуль: {error}",
+    "pl_toggled_on": "Модуль «{name}» включён.",
+    "pl_toggled_off": "Модуль «{name}» выключен.",
+    "pl_delete_confirm": "Удалить модуль «{name}»? Его хендлеры будут выгружены, файл удалён из папки plugins/.",
     "pl_btn_delete_yes": "Да, удалить",
-    "pl_deleted": "🗑 Плагин «{name}» удалён.",
+    "pl_deleted": "🗑 Модуль «{name}» удалён.",
 
     # --- Связь с Playerok (playerok_link.py) ---
     "notif_playerok_unavailable": "⚠️ <b>Playerok недоступен</b>\n\nПробую подключиться снова: через 30 с, 1 мин, 2 мин, 5 мин и дальше каждые 5 мин. Сообщу, когда получится.\n\n<b>Причина:</b> <code>{reason}</code>",

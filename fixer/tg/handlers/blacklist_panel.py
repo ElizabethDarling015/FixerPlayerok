@@ -32,7 +32,7 @@ def build_blacklist_menu(fixer, page: int = 0) -> tuple[str, object]:
     if pager := pager_row("bl:p", page, total_pages):
         builder.row(*pager)
     builder.row(InlineKeyboardButton(text=l10n("bl_btn_add"), callback_data="bl:add"))
-    builder.row(*nav_row(l10n))
+    builder.row(*nav_row(l10n, "sys"))
     return text, builder.as_markup()
 
 

@@ -138,7 +138,7 @@ def build_stocks_list(fixer) -> tuple[str, object]:
     for index, name in enumerate(names):
         builder.row(InlineKeyboardButton(text=_short(name, BUTTON_LIMIT), callback_data=f"ad:s:{index}"))
     builder.row(InlineKeyboardButton(text=l10n("ad_btn_new_stock"), callback_data="ad:new"))
-    builder.row(*nav_row(l10n, "sys"))
+    builder.row(*nav_row(l10n))
     return "\n".join(lines), builder.as_markup()
 
 

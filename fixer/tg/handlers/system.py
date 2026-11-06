@@ -30,11 +30,12 @@ def build_system_menu(fixer) -> tuple[str, object]:
 
     # Новые кнопки для перенесённых разделов
     builder.button(text=l10n("menu_section_toggles"), callback_data="gl")
-    builder.button(text=l10n("menu_section_autodelivery"), callback_data="ad")
+    builder.button(text=l10n("menu_section_blacklist"), callback_data="bl")
     builder.button(text=l10n("menu_section_autoresponse"), callback_data="ar")
     builder.button(text=l10n("menu_section_notifications"), callback_data="nt")
 
     builder.button(text=l10n("menu_section_autoraise"), callback_data="up")
+    builder.button(text=l10n("gl_placeholder"), callback_data="noop")  # заглушка — ровно по две в ряд
     builder.button(text=l10n("sys_btn_logs"), callback_data="sys:logs")
     builder.button(text=l10n("sys_btn_backup"), callback_data="bk")
 
@@ -54,15 +55,14 @@ def build_system_menu(fixer) -> tuple[str, object]:
     builder.button(text=l10n("sys_btn_clear"), callback_data="sys:clear_confirm")
     builder.button(text=l10n("btn_close"), callback_data="close")
 
-    # «⬆️ Автоподнятие» — отдельным рядом, остальные по две.
-    builder.adjust(2, 2, 1, 2, 2, 2, 2, 2)
+    builder.adjust(2)
     builder.row(*nav_row(l10n))
 
     # Подсказки: что делает каждая кнопка раздела
     text = (
         l10n("settings_title") + "\n\n"
         "• 🎛 Глобальные переключатели — включение/выключение модулей бота\n"
-        "• 📦 Автовыдача — склады, привязанные лоты и выданный товар\n"
+        "• 🚫 Чёрный список — покупатели, о покупках которых приходит предупреждение\n"
         "• 💬 Быстрые ответы — заготовки для покупателей: <code>!!команда</code> в чате отправляет готовый текст\n"
         "• 🔔 Уведомления — выбор типов уведомлений\n"
         "• ⬆️ Автоподнятие — поднимать отмеченные премиум-лоты по месту или по таймеру\n"

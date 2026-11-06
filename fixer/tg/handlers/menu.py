@@ -123,10 +123,10 @@ def build_main_menu(fixer) -> tuple[str, object]:
     # Ряд 2: заготовки будущих разделов
     builder.button(text=l10n("btn_items"), callback_data="it")
     builder.button(text=l10n("btn_last_deals"), callback_data="last_deals")
-    # Ряд 3: ЧС + вывод средств
-    builder.button(text=l10n("menu_section_blacklist"), callback_data="bl")
+    # Ряд 3: Автовыдача + вывод средств (чёрный список — в «Настройках»)
+    builder.button(text=l10n("menu_section_autodelivery"), callback_data="ad")
     builder.button(text=l10n("btn_withdraw"), callback_data="wd")
-    # Ряд 4: Профиль + Плагины
+    # Ряд 4: Профиль + Модули (плагины из папки plugins/)
     builder.button(text=l10n("menu_section_profile"), callback_data="pf")
     builder.button(text=l10n("menu_section_plugins"), callback_data="pl")
     # Ряд 5: Статистика (со сводкой дня) + Настройки

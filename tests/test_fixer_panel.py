@@ -20,14 +20,37 @@ def test_main_menu_contains_status_and_sections():
     assert "seller" in text and "100" in text  # аккаунт и баланс
     callbacks = all_callback_data(markup)
     assert "Online" in text  # строка подключения
-    # Тумблеры модулей и разделы автовыдачи/автоответчика/уведомлений — в «Настройках».
+    # Тумблеры модулей и разделы ЧС/быстрых ответов/уведомлений — в «Настройках».
     assert not any(cb.startswith("mod:") for cb in callbacks)
-    for section in ("chats", "dw", "it", "last_deals", "wd", "bl", "pf", "pl", "st", "sys"):
+    for section in ("chats", "dw", "it", "last_deals", "ad", "wd", "pf", "pl", "st", "sys"):
         assert section in callbacks
+    assert "bl" not in callbacks
+
+
+def test_menu_layout_autodelivery_main_blacklist_settings():
+    """Автовыдача — в главном меню рядом с выводом, «Модули» вместо «Плагинов»; ЧС — в «Настройках»
+    на месте автовыдачи, у «Автоподнятия» — заглушка, все ряды по две; «Назад» ведёт куда надо."""
+    from fixer.tg.handlers.autodelivery import build_stocks_list
+    from fixer.tg.handlers.blacklist_panel import build_blacklist_menu
+    from fixer.tg.handlers.system import build_system_menu
+
+    fixer = make_fixer()
+    _, markup = build_main_menu(fixer)
+    rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert ["ad", "wd"] in rows
+    assert "🧩 Модули" in [b.text for row in markup.inline_keyboard for b in row]
+    _, markup = build_system_menu(fixer)
+    rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert rows[0] == ["gl", "bl"] and ["up", "noop"] in rows
+    assert all(len(row) == 2 for row in rows[:-1]) and "ad" not in sum(rows, [])
+    _, markup = build_blacklist_menu(fixer)
+    assert [b.callback_data for b in markup.inline_keyboard[-1]] == ["sys", "menu"]
+    _, markup = build_stocks_list(fixer)
+    assert [b.callback_data for b in markup.inline_keyboard[-1]] == ["menu"]
 
 
 def test_main_menu_button_order():
-    """Ряды: «Профиль»+«Плагины», «Статистика»+«Настройки»; «Сводки сейчас» нет."""
+    """Ряды: «Профиль»+«Модули», «Статистика»+«Настройки»; «Сводки сейчас» нет."""
     _, markup = build_main_menu(make_fixer())
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
     assert ["pf", "pl"] in rows and ["st", "sys"] in rows
