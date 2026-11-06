@@ -133,6 +133,9 @@ class _Account:
             raise RuntimeError("timeout")
         self.sent.append((chat_id, text))
 
+    def get_chat_messages(self, chat_id, count=15):
+        return SimpleNamespace(messages=[])  # чат проверен — сообщения нет
+
 
 def _paid(deal_item):
     deal = SimpleNamespace(id="deal-1", item=deal_item, chat=SimpleNamespace(id="chat-1"),
@@ -179,6 +182,7 @@ def test_runner_twin_and_failure_are_recorded(tmp_path):
 
     manager.results.clear()
     runner = Runner(_Account(fail=True), autodelivery_manager=manager)
+    runner.delivery_verify_delays = (0, 0)
     runner._handle_autodelivery(_paid(item()))
     assert manager.results["deal-1"] == ("failed", "timeout")
     assert path.read_text(encoding="utf-8") == "KEY-1\n"  # вернулся на склад

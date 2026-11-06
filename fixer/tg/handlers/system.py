@@ -110,6 +110,7 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_stock_low", "test:stock_low"),
         ("test_stock_empty", "test:stock_empty"),
         ("test_delivery_interrupted", "test:delivery_interrupted"),
+        ("test_delivery_doubtful", "test:delivery_doubtful"),
         ("test_item_expired", "test:item_expired"),
         ("test_item_expired_plain", "test:item_expired_plain"),
         ("test_error", "test:error"),
@@ -627,6 +628,17 @@ async def cb_test_delivery_interrupted(query: CallbackQuery, fixer) -> None:
     text = fixer.l10n("notif_delivery_interrupted", section="Gemini → Подписки",
                       item="⚡🌟 Gemini AI PRO | 18 МЕСЯЦЕВ | БЕЗ ВХОДА", buyer="buyer123")
     await _show_sample(query, fixer, "test:delivery_interrupted", text)
+
+
+@router.callback_query(F.data == "test:delivery_doubtful")
+async def cb_test_delivery_doubtful(query: CallbackQuery, fixer) -> None:
+    """Образец: Playerok не ответил на отправку товара (в настоящем — кнопки «✅ Дошло»,
+    «🔁 Отправить ещё раз», «↩️ Вернуть на склад»)."""
+    l10n = fixer.l10n
+    text = l10n("notif_delivery_doubtful", section="JetBrains → Подписки",
+                item="🐹 GoLand — Лицензия навсегда | Lifetime", buyer="buyer123",
+                why=l10n("adn_why_no_answer", error="Operation timed out after 15000 milliseconds"))
+    await _show_sample(query, fixer, "test:delivery_doubtful", text)
 
 
 @router.callback_query(F.data == "test:item_expired")

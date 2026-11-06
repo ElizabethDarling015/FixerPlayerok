@@ -38,6 +38,7 @@ import logging
 import os
 import tempfile
 import threading
+import time
 
 from .delivery_ledger import DeliveryLedger
 
@@ -87,6 +88,91 @@ def serialize_stock(items: list[str]) -> str:
         # многострочной позиции при следующем чтении распался бы на построчные.
         return "".join(f"{item}\n{STOCK_DELIMITER}\n" for item in items)
     return "\n".join(items) + "\n"
+
+
+#: Паузы перед проверками чата, если отправка оборвалась без ответа (сек.): сообщение могло
+#: дойти, и Playerok покажет его в чате не мгновенно.
+DELIVERY_VERIFY_DELAYS: tuple[float, ...] = (3.0, 10.0)
+
+
+def send_definitely_failed(exc: BaseException) -> bool:
+    """
+    `True`, если по ошибке отправки ясно, что сообщение НЕ создано: Playerok ответил отказом
+    (GraphQL-ошибка, 4xx, антибот-страница, нет авторизации). Тогда позицию можно вернуть на склад.
+
+    `False` — ответа не было или он неполный (таймаут, обрыв, 5xx, непонятная ошибка): запрос мог
+    дойти и выполниться, и сообщение с товаром уже у покупателя.
+    """
+    from .common.exceptions import (BotCheckDetectedException, RequestFailedError, RequestPlayerokError,
+                                    UnauthorizedError)
+    if isinstance(exc, (RequestPlayerokError, BotCheckDetectedException, UnauthorizedError)):
+        return True
+    if isinstance(exc, RequestFailedError):
+        status = getattr(exc, "status_code", None)
+        return status is not None and status < 500
+    return False
+
+
+def _norm(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def message_in_chat(account, chat_id: str, text: str, count: int = 15) -> bool | None:
+    """
+    Есть ли среди последних сообщений чата наше сообщение с этим текстом.
+
+    :return: `True`/`False`, или `None`, если чат проверить не удалось.
+    """
+    try:
+        page = account.get_chat_messages(chat_id, count)
+    except Exception as exc:
+        logger.warning("Не удалось проверить чат %s после сбоя отправки: %s", chat_id, exc)
+        return None
+    want = _norm(text)
+    my_id = getattr(account, "id", None)
+    for msg in (getattr(page, "messages", None) or []):
+        author = getattr(getattr(msg, "user", None), "id", None)
+        if (my_id is None or author == my_id) and _norm(getattr(msg, "text", None)) == want:
+            return True
+    return False
+
+
+def send_delivery(account, chat_id: str, text: str, verify_delays=None,
+                  sleep=time.sleep) -> tuple[str, str | None]:
+    """
+    Отправляет покупателю сообщение с товаром и честно отвечает, дошло ли оно.
+
+    :return: `(итог, ошибка)`. Итог:
+        - `sent` — отправлено (или отправка оборвалась, но сообщение нашлось в чате);
+        - `failed` — точно не отправлено: Playerok отказал, или чат проверен и сообщения в нём нет —
+          позицию можно вернуть на склад;
+        - `doubtful` — ответа не было и проверить чат не удалось: позицию возвращать нельзя
+          (она может быть уже у покупателя), решает продавец.
+    """
+    try:
+        account.send_message(chat_id, text)
+        return "sent", None
+    except Exception as exc:
+        error = str(exc).strip() or type(exc).__name__
+        if send_definitely_failed(exc):
+            return "failed", error
+        logger.warning("Отправка товара в чат %s оборвалась без ответа Playerok (%s) — проверяю чат",
+                       chat_id, error)
+    if verify_delays is None:
+        verify_delays = DELIVERY_VERIFY_DELAYS
+    checked = 0
+    for delay in verify_delays:
+        sleep(delay)
+        found = message_in_chat(account, chat_id, text)
+        if found:
+            logger.info("Сообщение с товаром нашлось в чате %s — выдача засчитана", chat_id)
+            return "sent", None
+        if found is False:
+            checked += 1
+    if verify_delays and checked == len(verify_delays):
+        logger.info("Сообщения с товаром в чате %s нет — отправка не удалась", chat_id)
+        return "failed", error
+    return "doubtful", error
 
 
 def _atomic_write(path: str, content: str) -> None:

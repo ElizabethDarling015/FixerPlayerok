@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import asyncio
+import contextlib
 import time
 import json
 import os
@@ -412,11 +413,21 @@ def delivery_failed_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
 
 
 def delivery_interrupted_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
-    """«⚠️ Выдача прервалась»: выдать ещё раз или отметить выданным."""
+    """«⚠️ Выдача прервалась» (позиция в журнале не сохранилась): выдать новую или отметить выданным."""
     return InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text=l10n("adn_btn_again"), callback_data=f"adn:again:{deal_id}"),
         InlineKeyboardButton(text=l10n("adn_btn_done"), callback_data=f"adn:done:{deal_id}"),
     ]])
+
+
+def delivery_doubtful_keyboard(l10n, deal_id: str) -> InlineKeyboardMarkup:
+    """«⚠️ Выдача под вопросом»: позиция закреплена за сделкой — дошло / отправить её же ещё раз /
+    вернуть на склад."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=l10n("adn_btn_arrived"), callback_data=f"adn:done:{deal_id}"),
+         InlineKeyboardButton(text=l10n("adn_btn_resend"), callback_data=f"adn:resend:{deal_id}")],
+        [InlineKeyboardButton(text=l10n("adn_btn_restore"), callback_data=f"adn:restore:{deal_id}")],
+    ])
 
 
 def delivery_reason(l10n, result: str, error: str | None, stock: str | None) -> str:
@@ -1043,6 +1054,9 @@ class Notifier:
                 await self._send_all(l10n("notif_stock_low", stock=_esc(stock), left=low),
                                      reply_markup=close_keyboard(l10n))
             return
+        if result == "doubtful":
+            await self.notify_delivery_interrupted(deal.id, item_name, error=error or "?")
+            return
         reason = delivery_reason(l10n, result, error, stock)
         buyer = getattr(getattr(deal, "user", None), "username", None) or "?"
         chat_id = await self._resolve_deal_chat_id(deal)
@@ -1053,9 +1067,20 @@ class Notifier:
             reply_markup=delivery_failed_keyboard(l10n, deal.id),
         )
 
-    async def notify_delivery_interrupted(self, deal_id: str, item_name: str | None) -> None:
-        """Выдача прервалась в прошлом запуске: товар снят со склада, дошёл ли — неизвестно."""
+    async def notify_delivery_interrupted(self, deal_id: str, item_name: str | None,
+                                          error: str | None = None) -> None:
+        """Позиция снята со склада, дошла ли до покупателя — неизвестно: бот перезапустился посреди
+        выдачи (`error` нет) или Playerok не ответил на отправку и чат проверить не удалось (`error`).
+
+        Если позиция сохранена в журнале — «⚠️ Выдача под вопросом» с кнопками «дошло / отправить
+        её же ещё раз / вернуть на склад»; иначе (журнал старой версии) — прежнее «Выдача прервалась»."""
         l10n = self.fixer.l10n
+        ledger = getattr(getattr(self.fixer, "autodelivery_manager", None), "ledger", None)
+        record = None
+        if ledger is not None:
+            with contextlib.suppress(Exception):
+                record = await asyncio.to_thread(ledger.get_record, deal_id)
+        has_item = bool(record and record.get("item"))
         buyer, section, chat_id = "?", "?", None
         account = self.fixer.account
         if account is not None:
@@ -1067,12 +1092,17 @@ class Notifier:
                 chat_id = await self._resolve_deal_chat_id(deal)
             except Exception as exc:
                 logger.debug("Сделка {} прерванной выдачи не загрузилась: {}", deal_id, exc)
-        await self._send_all(
-            l10n("notif_delivery_interrupted", section=_esc(section), item=_esc(item_name or "?"),
-                 buyer=_esc(buyer)),
-            remember_chat=chat_id,
-            reply_markup=delivery_interrupted_keyboard(l10n, deal_id),
-        )
+        if has_item:
+            why = (l10n("adn_why_no_answer", error=_esc(error[:200])) if error is not None
+                   else l10n("adn_why_restart"))
+            text = l10n("notif_delivery_doubtful", section=_esc(section), item=_esc(item_name or "?"),
+                        buyer=_esc(buyer), why=why)
+            markup = delivery_doubtful_keyboard(l10n, deal_id)
+        else:
+            text = l10n("notif_delivery_interrupted", section=_esc(section), item=_esc(item_name or "?"),
+                        buyer=_esc(buyer))
+            markup = delivery_interrupted_keyboard(l10n, deal_id)
+        await self._send_all(text, remember_chat=chat_id, reply_markup=markup)
 
     async def _notify_new_deal(self, deal) -> None:
         l10n = self.fixer.l10n

@@ -37,6 +37,7 @@ from collections import deque
 import websocket
 
 from .. import parser
+from ..autodelivery import DELIVERY_VERIFY_DELAYS, send_delivery
 from ..common.enums import EventTypes, Hooks, ItemDealDirections
 from ..graphql_queries import QUERIES
 from . import events
@@ -155,6 +156,8 @@ class Runner:
         self._paid_lock = threading.RLock()
         #: Паузы между повторными дозапросами свежей сделки без чата (сек.), см. `_emit_item_paid`.
         self.paid_chat_retry_delays: tuple[float, ...] = PAID_CHAT_RETRY_DELAYS
+        #: Паузы перед проверками чата, если отправка товара оборвалась без ответа (сек.).
+        self.delivery_verify_delays: tuple[float, ...] = DELIVERY_VERIFY_DELAYS
         #: Потоки повторных дозапросов (для тестов и диагностики).
         self._paid_retry_threads: list[threading.Thread] = []
         self._ws = None
@@ -421,7 +424,7 @@ class Runner:
         ledger = self._delivery_ledger()
         if ledger is not None and deal_id:
             state = ledger.get_state(deal_id)
-            if state in ("reserved", "sent"):
+            if state in ("reserved", "sent", "doubtful"):
                 logger.info("Авто-выдача по сделке %s пропущена — она уже в состоянии %r в журнале",
                             deal_id, state)
                 return
@@ -443,34 +446,53 @@ class Runner:
         delivered = False
         if item_value is not None:
             if ledger is not None and deal_id:
-                ledger.mark_reserved(deal_id, item_name, stock if stock != item_name else None)
+                ledger.mark_reserved(deal_id, item_name, stock if stock != item_name else None, item_value)
+            result, error = "failed", None
             try:
                 delivery_text = self.autodelivery_manager.format_delivery_text(item_value)
-                self.account.send_message(chat_id, delivery_text)
+                # Отправка различает «Playerok отказал» (позицию можно вернуть на склад) и «ответа
+                # не было» (сообщение могло дойти — тогда бот проверяет чат, а если не смог —
+                # позиция остаётся за сделкой, иначе одна позиция может уйти двум покупателям).
+                result, error = send_delivery(self.account, chat_id, delivery_text,
+                                              self.delivery_verify_delays)
+            except Exception as exc:
+                error = str(exc).strip() or type(exc).__name__
+                logger.warning("Не удалось подготовить сообщение с товаром (лот %r)", item_name, exc_info=True)
+                if not self._ignore_exceptions:
+                    self._finish_failed_delivery(deal_id, ledger, stock, item_value, item_name, error)
+                    raise
+            if result == "sent":
                 delivered = True
                 self.autodelivery_manager.note_result(deal_id, "sent")
                 if ledger is not None and deal_id:
                     ledger.mark_sent(deal_id)
                 logger.info("Товар по лоту %r выдан покупателю в чат %s (сделка %s)",
                             item_name, chat_id, deal_id or "?")
-            except Exception as exc:
-                self.autodelivery_manager.note_result(deal_id, "failed", str(exc).strip() or type(exc).__name__)
-                # Значение товара в лог не пишем — это секрет (ключ/данные аккаунта).
-                logger.warning("Не удалось отправить выданный товар покупателю в чат %s (лот %r) — "
-                               "товар возвращён на склад", chat_id, item_name, exc_info=True)
-                if not self._ignore_exceptions:
-                    raise
-            finally:
-                if not delivered:
-                    try:
-                        self.autodelivery_manager.restore(stock, item_value)
-                        if ledger is not None and deal_id:
-                            ledger.mark_restored(deal_id)
-                    except Exception:
-                        logger.error("Не удалось вернуть товар на склад лота %r после сбоя отправки",
-                                     item_name, exc_info=True)
+            elif result == "doubtful":
+                # Позиция НЕ возвращается на склад: она закреплена за сделкой в журнале.
+                self.autodelivery_manager.note_result(deal_id, "doubtful", error)
+                if ledger is not None and deal_id:
+                    ledger.mark_doubtful(deal_id)
+                logger.warning("Выдача по сделке %s под вопросом — Playerok не ответил, чат проверить не "
+                               "удалось; позиция закреплена за сделкой (лот %r)", deal_id or "?", item_name)
+            else:
+                self._finish_failed_delivery(deal_id, ledger, stock, item_value, item_name, error)
 
         self._dispatch_hook(Hooks.POST_DELIVERY.value, item_name=item_name, deal=deal, delivered=delivered)
+
+    def _finish_failed_delivery(self, deal_id, ledger, stock, item_value, item_name, error) -> None:
+        """Отправка точно не удалась — позиция возвращается на склад."""
+        self.autodelivery_manager.note_result(deal_id, "failed", error)
+        # Значение товара в лог не пишем — это секрет (ключ/данные аккаунта).
+        logger.warning("Не удалось отправить выданный товар покупателю (лот %r): %s — товар возвращён на склад",
+                       item_name, error)
+        try:
+            self.autodelivery_manager.restore(stock, item_value)
+            if ledger is not None and deal_id:
+                ledger.mark_restored(deal_id)
+        except Exception:
+            logger.error("Не удалось вернуть товар на склад лота %r после сбоя отправки",
+                         item_name, exc_info=True)
 
     # ------------------------------------------------------------------
     # Периодический опрос (профиль/баланс + сделки + отзывы)

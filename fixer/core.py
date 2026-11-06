@@ -233,23 +233,26 @@ class Fixer:
         return stocks.resolve_delivery(self, deal, fetch=fetch)
 
     async def _notify_interrupted_deliveries(self) -> None:
-        """Выдачи, прерванные в прошлом запуске (журнал «reserved»), — уведомление каждой."""
+        """Выдачи, прерванные в прошлом запуске (журнал «reserved»), и нерешённые «под вопросом»
+        («doubtful») — уведомление каждой."""
         await asyncio.sleep(3)
         manager = self.autodelivery_manager
         ledger = getattr(manager, "ledger", None)
         if ledger is None or self.notifier is None:
             return
         try:
-            stuck = await asyncio.to_thread(ledger.deals_in_state, "reserved")
+            stuck = [(d, n, None) for d, n in await asyncio.to_thread(ledger.deals_in_state, "reserved")]
+            stuck += [(d, n, "в прошлом запуске") for d, n in
+                      await asyncio.to_thread(ledger.deals_in_state, "doubtful")]
         except Exception:
             logger.exception("Не удалось прочитать журнал выдач")
             return
-        for deal_id, item_name in stuck:
+        for deal_id, item_name, error in stuck:
             if deal_id in self._interrupted_notified:
                 continue
             self._interrupted_notified.add(deal_id)
             try:
-                await self.notifier.notify_delivery_interrupted(deal_id, item_name)
+                await self.notifier.notify_delivery_interrupted(deal_id, item_name, error=error)
             except Exception:
                 logger.exception("Не удалось уведомить о прерванной выдаче {}", deal_id)
 

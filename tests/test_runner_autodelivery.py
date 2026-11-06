@@ -22,6 +22,7 @@ def env(tmp_path):
     )
     account = FakeAccount()
     runner = Runner(account, autodelivery_manager=manager)
+    runner.delivery_verify_delays = (0, 0)
     return SimpleNamespace(stock=stock, manager=manager, account=account, runner=runner,
                            tmp_path=tmp_path)
 
@@ -49,11 +50,18 @@ def test_ws_and_poll_duplicate_leads_to_single_delivery(env):
     assert len(env.account.sent_messages) == 1
 
 
+def _playerok_refused():
+    from playerokapi.common.exceptions import RequestPlayerokError
+    return RequestPlayerokError(SimpleNamespace(status_code=403, text="", url="x",
+                                                json=lambda: {"errors": [{"message": "нет доступа"}]}))
+
+
 def test_send_failure_restores_stock_and_marks_ledger(env):
+    """Playerok ответил отказом — сообщение точно не создано, позиция возвращается на склад."""
     deal = make_deal(direction=ItemDealDirections.OUT)
 
     def failing_send(chat_id, text=None, **kwargs):
-        raise RuntimeError("network down")
+        raise _playerok_refused()
 
     env.account.send_message = failing_send
     env.runner._handle_autodelivery(paid_event(env.runner, deal))
@@ -176,3 +184,72 @@ def test_fresh_deal_never_found_emits_without_chat(env):
     paid = [e for e in drain_events(env.runner) if isinstance(e, events.ItemPaidEvent)]
     assert len(paid) == 1 and paid[0].deal.chat is None and paid[0].chat is None
     assert len(calls) == 1 + 3
+
+
+def _timeout_send(env, delivered: bool):
+    """Отправка обрывается таймаутом; `delivered` — дошло ли сообщение на самом деле."""
+    from playerokapi.common.exceptions import RequestSendingError
+
+    def send(chat_id, text=None, **kwargs):
+        if delivered:
+            env.account.sent_messages.append((chat_id, text))
+        raise RequestSendingError("https://playerok.com/graphql", "Operation timed out")
+
+    env.account.send_message = send
+
+
+def _chat_with(env, texts):
+    env.account.get_chat_messages = lambda chat_id, count=15: SimpleNamespace(messages=[
+        SimpleNamespace(text=t, user=SimpleNamespace(id=env.account.id)) for t in texts])
+
+
+def test_timeout_but_message_in_chat_counts_as_sent(env):
+    """Таймаут, но сообщение дошло (нашлось в чате) — выдано, на склад не возвращается."""
+    deal = make_deal(direction=ItemDealDirections.OUT)
+    _timeout_send(env, delivered=True)
+    _chat_with(env, ["Здравствуйте", env.manager.format_delivery_text("SECRET-1")])
+    env.runner._handle_autodelivery(paid_event(env.runner, deal))
+    assert env.stock.read_text(encoding="utf-8") == "SECRET-2\n"
+    assert env.manager.ledger.get_state(deal.id) == "sent"
+    assert env.manager.results[deal.id] == ("sent", None)
+
+
+def test_timeout_and_message_absent_restores(env):
+    """Таймаут, чат проверен дважды — сообщения нет: точно не дошло, позиция на склад."""
+    deal = make_deal(direction=ItemDealDirections.OUT)
+    _timeout_send(env, delivered=False)
+    _chat_with(env, ["Здравствуйте"])
+    env.runner._handle_autodelivery(paid_event(env.runner, deal))
+    assert env.stock.read_text(encoding="utf-8") == "SECRET-1\nSECRET-2\n"
+    assert env.manager.ledger.get_state(deal.id) == "restored"
+
+
+def test_timeout_and_chat_unreachable_keeps_position_for_deal(env):
+    """Таймаут и чат не проверить — «под вопросом»: позиция НЕ возвращается на склад (могла уйти
+    покупателю), закреплена за сделкой в журнале, повторной выдачи нет."""
+    deal = make_deal(direction=ItemDealDirections.OUT)
+    _timeout_send(env, delivered=True)
+
+    def unreachable(chat_id, count=15):
+        raise RuntimeError("502")
+
+    env.account.get_chat_messages = unreachable
+    env.runner._handle_autodelivery(paid_event(env.runner, deal))
+    assert env.stock.read_text(encoding="utf-8") == "SECRET-2\n"  # SECRET-1 не уйдёт следующему
+    record = env.manager.ledger.get_record(deal.id)
+    assert record["state"] == "doubtful" and record["item"] == "SECRET-1"
+    assert env.manager.results[deal.id][0] == "doubtful"
+    sent = len(env.account.sent_messages)
+    env.runner._handle_autodelivery(paid_event(env.runner, deal))  # событие пришло ещё раз
+    assert len(env.account.sent_messages) == sent and env.stock.read_text(encoding="utf-8") == "SECRET-2\n"
+
+
+def test_server_5xx_is_not_definite_failure():
+    """502 от Playerok — запрос мог выполниться: не «точно не дошло»; 4xx и GraphQL-отказ — точно."""
+    from playerokapi.autodelivery import send_definitely_failed
+    from playerokapi.common.exceptions import RequestFailedError
+
+    assert not send_definitely_failed(RequestFailedError(SimpleNamespace(status_code=502, text="", url="x")))
+    assert send_definitely_failed(RequestFailedError(SimpleNamespace(status_code=400, text="", url="x")))
+    assert send_definitely_failed(_playerok_refused())
+    assert not send_definitely_failed(RuntimeError("что-то непонятное"))

@@ -770,6 +770,27 @@ STRINGS = {
         "whether it reached the buyer. Check the deal chat.\n"
         "«🔁 Deliver again» sends a new entry, «✅ Delivered» means the buyer got it."
     ),
+    "notif_delivery_doubtful": (
+        "⚠️ <b>Delivery uncertain</b>\n\n"
+        "📂 <b>Section:</b> {section}\n"
+        "🎁 <b>Lot:</b> {item}\n"
+        "👤 <b>Buyer:</b> {buyer}\n"
+        "━━━━━━━━━━━━━━━━━━━\n"
+        "{why} The item was taken from stock and is held for this deal — it won't go to another buyer.\n"
+        "Check the deal chat: «✅ Arrived», «🔁 Send again» (the same item) or «↩️ Return to stock»."
+    ),
+    "adn_why_restart": "The bot restarted in the middle of delivery.",
+    "adn_why_no_answer": "Playerok did not answer (<code>{error}</code>) and the chat could not be checked.",
+    "adn_btn_arrived": "✅ Arrived",
+    "adn_btn_resend": "🔁 Send again",
+    "adn_btn_restore": "↩️ Return to stock",
+    "adn_resent": "✅ The item was sent to the buyer again.",
+    "adn_restored": "↩️ The item was returned to stock «{stock}».",
+    "adn_already_done": "This delivery is already finished ({state}).",
+    "adn_no_item": "No item for this deal in the delivery log.",
+    "adn_resend_failed": "❌ Not sent: {error}\nThe item is still held for the deal.",
+    "adn_still_doubtful": "⚠️ Playerok did not answer again — unknown whether it arrived. Check the deal chat.",
+    "dw_give_doubtful": "⚠️ Playerok did not answer — unknown whether the item arrived. It is held for the deal.",
     "notif_stock_low": (
         "📉 <b>Stock is running low</b>\n\n"
         "📦 <b>Stock:</b> {stock}\n"
@@ -1006,6 +1027,7 @@ STRINGS = {
     "test_delivery_ok": "📦 Successful Delivery",
     "test_delivery_failed": "⚠️ Not delivered",
     "test_delivery_interrupted": "⚠️ Delivery interrupted",
+    "test_delivery_doubtful": "⚠️ Delivery uncertain",
     "test_stock_low": "📉 Low stock",
     "test_error": "🚨 Error",
     "test_payout": "💳 Payout",

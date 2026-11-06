@@ -794,6 +794,10 @@ async def cb_notify_give(query: CallbackQuery, fixer) -> None:
         await _answer(query, l10n("dw_give_no_chat"), alert=True)
         return
     result, error = await asyncio.to_thread(deliver_from_stock, fixer, deal, chat_id, action == "again")
+    if result == "doubtful":
+        await _answer(query, l10n("dw_give_doubtful"), alert=True)
+        await _notify_doubtful(fixer, deal_id, error)
+        return
     if result == "failed":
         await _answer(query, l10n("dw_give_failed", error=(error or "?")[:150]), alert=True)
         return
@@ -801,6 +805,91 @@ async def cb_notify_give(query: CallbackQuery, fixer) -> None:
     if result in ("ok", "given"):
         line = l10n("adn_given") if result == "ok" else l10n("dw_give_given")
         await safe_edit(query.message, _with_outcome(query.message, line), _close_markup(l10n))
+
+
+async def _notify_doubtful(fixer, deal_id: str, error: str | None) -> None:
+    notifier = getattr(fixer, "notifier", None)
+    if notifier is None:
+        return
+    try:
+        await notifier.notify_delivery_interrupted(deal_id, None, error=error or "?")
+    except Exception:
+        logger.exception("[автовыдача] Не удалось отправить «Выдача под вопросом» по сделке {}", deal_id)
+
+
+def _held_record(fixer, deal_id: str):
+    """(менеджер, журнал, запись) — если позиция по сделке ещё закреплена за ней."""
+    manager = getattr(fixer, "autodelivery_manager", None)
+    ledger = getattr(manager, "ledger", None)
+    record = ledger.get_record(deal_id) if ledger is not None else None
+    return manager, ledger, record
+
+
+@router.callback_query(F.data.regexp(r"^adn:resend:[\w-]+$"))
+async def cb_notify_resend(query: CallbackQuery, fixer) -> None:
+    """«🔁 Отправить ещё раз» — та же позиция, что закреплена за сделкой (не новая со склада)."""
+    from playerokapi.autodelivery import send_delivery
+
+    l10n = fixer.l10n
+    deal_id = query.data.split(":")[2]
+    manager, ledger, record = await asyncio.to_thread(_held_record, fixer, deal_id)
+    if not record or not record.get("item"):
+        await _answer(query, l10n("adn_no_item"), alert=True)
+        return
+    if record["state"] not in ("reserved", "doubtful"):
+        await _answer(query, l10n("adn_already_done", state=record["state"]), alert=True)
+        return
+    if fixer.account is None or not getattr(fixer, "playerok_connected", False):
+        await _answer(query, l10n("deal_confirm_offline"), alert=True)
+        return
+    try:
+        deal = await asyncio.to_thread(fixer.account.get_deal, deal_id)
+    except Exception as exc:
+        await _answer(query, l10n("adn_resend_failed", error=str(exc)[:150]), alert=True)
+        return
+    chat_id = getattr(getattr(deal, "chat", None), "id", None)
+    if not chat_id:
+        await _answer(query, l10n("dw_give_no_chat"), alert=True)
+        return
+    text = manager.format_delivery_text(record["item"])
+    result, error = await asyncio.to_thread(send_delivery, fixer.account, chat_id, text)
+    if result == "doubtful":
+        await _answer(query, l10n("adn_still_doubtful"), alert=True)
+        return
+    if result != "sent":
+        await _answer(query, l10n("adn_resend_failed", error=(error or "?")[:150]), alert=True)
+        return
+    await asyncio.to_thread(ledger.mark_sent, deal_id)
+    with suppress(Exception):
+        manager.note_result(deal_id, "sent")
+    logger.info("[автовыдача] Позиция по сделке {} отправлена покупателю ещё раз", deal_id)
+    await _answer(query)
+    await safe_edit(query.message, _with_outcome(query.message, l10n("adn_resent")), _close_markup(l10n))
+
+
+@router.callback_query(F.data.regexp(r"^adn:restore:[\w-]+$"))
+async def cb_notify_restore(query: CallbackQuery, fixer) -> None:
+    """«↩️ Вернуть на склад» — товар не дошёл: закреплённая позиция возвращается в начало склада."""
+    l10n = fixer.l10n
+    deal_id = query.data.split(":")[2]
+    manager, ledger, record = await asyncio.to_thread(_held_record, fixer, deal_id)
+    if not record or not record.get("item"):
+        await _answer(query, l10n("adn_no_item"), alert=True)
+        return
+    if record["state"] not in ("reserved", "doubtful"):
+        await _answer(query, l10n("adn_already_done", state=record["state"]), alert=True)
+        return
+    stock = record.get("stock") or record.get("item_name")
+    try:
+        await asyncio.to_thread(manager.restore, stock, record["item"])
+    except Exception as exc:
+        await _answer(query, l10n("adn_resend_failed", error=str(exc)[:150]), alert=True)
+        return
+    await asyncio.to_thread(ledger.mark_restored, deal_id)
+    logger.info("[автовыдача] Позиция по сделке {} возвращена на склад {!r}", deal_id, stock)
+    await _answer(query)
+    await safe_edit(query.message, _with_outcome(query.message, l10n("adn_restored", stock=html.escape(stock or "?"))),
+                    _close_markup(l10n))
 
 
 @router.callback_query(F.data.regexp(r"^adn:done:[\w-]+$"))

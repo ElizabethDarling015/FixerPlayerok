@@ -269,10 +269,15 @@ def test_give_from_stock_once_even_with_autodelivery_off(fixer, tmp_path):
 
 
 def test_give_failure_returns_item_to_stock(fixer, tmp_path):
+    """Playerok отказал — позиция точно не ушла и возвращается на склад."""
+    from types import SimpleNamespace as _N
+
+    from playerokapi.common.exceptions import RequestPlayerokError
     path = _with_stock(fixer, tmp_path, "KEY-1\n")
 
     def boom(chat_id, text=None, **_):
-        raise RuntimeError("нет связи")
+        raise RequestPlayerokError(_N(status_code=403, text="", url="x",
+                                      json=lambda: {"errors": [{"message": "нет связи"}]}))
 
     fixer.account.send_message = boom
     fixer.deals_in_work.observe(deal(1))
@@ -460,3 +465,101 @@ def test_dispute_notification_has_card_and_close_in_one_row(fixer):
     query = FakeQuery("dw:n:d1")
     asyncio.run(dw.cb_from_notification(query, fixer))
     assert "⚠️ <b>Открыт спор</b>" in query.message.edits[-1][0]
+
+
+def test_give_no_answer_keeps_item_for_deal(fixer, tmp_path, monkeypatch):
+    """Ручная выдача: Playerok не ответил и чат не проверить — позиция закреплена за сделкой,
+    на склад не возвращается, повторно «📦 Выдать» не выдаёт."""
+    import playerokapi.autodelivery as ad
+
+    monkeypatch.setattr(ad, "DELIVERY_VERIFY_DELAYS", (0, 0))
+    path = _with_stock(fixer, tmp_path, "KEY-1\nKEY-2\n")
+
+    def timeout(chat_id, text=None, **_):
+        raise RuntimeError("Operation timed out")
+
+    def unreachable(chat_id, count=15):
+        raise RuntimeError("502")
+
+    fixer.account.send_message = timeout
+    fixer.account.get_chat_messages = unreachable
+    fixer.deals_in_work.observe(deal(1))
+    query = FakeQuery("dw:give:d1")
+    asyncio.run(dw.cb_give(query, fixer))
+    assert query.answers[0][0].startswith("⚠️ Playerok не ответил")
+    assert path.read_text(encoding="utf-8") == "KEY-2\n"
+    record = fixer.autodelivery_manager.ledger.get_record("d1")
+    assert record["state"] == "doubtful" and record["item"] == "KEY-1"
+    assert dw.give_state(fixer, deal(1)) == "given"
+
+
+def _doubtful_deal(fixer, tmp_path):
+    """Сделка «под вопросом»: KEY-1 снят со склада и закреплён за d1."""
+    path = _with_stock(fixer, tmp_path, "KEY-2\n")
+    ledger = fixer.autodelivery_manager.ledger
+    ledger.mark_reserved("d1", "Лот 1", None, "KEY-1")
+    ledger.mark_doubtful("d1")
+    fixer.playerok_connected = True
+    fixer.account.get_deal = lambda deal_id: SimpleNamespace(id=deal_id, chat=SimpleNamespace(id="chat-1"))
+    return path, ledger
+
+
+def _notif_query(data):
+    query = FakeQuery(data)
+    query.message.text = query.message.html_text = "⚠️ <b>Выдача под вопросом</b>\n━━━━━━━━━━━━━━━━━━━\nкнопки"
+    query.message.caption = None
+    return query
+
+
+def test_doubtful_resend_sends_same_item(fixer, tmp_path):
+    """«🔁 Отправить ещё раз» — та же позиция KEY-1 (не новая со склада), выдача завершена."""
+    from fixer.tg.handlers import autodelivery as ad_panel
+
+    path, ledger = _doubtful_deal(fixer, tmp_path)
+    sent = []
+    fixer.account.send_message = lambda chat_id, text=None, **_: sent.append((chat_id, text))
+    query = _notif_query("adn:resend:d1")
+    asyncio.run(ad_panel.cb_notify_resend(query, fixer))
+    assert sent == [("chat-1", "Ваш товар: KEY-1")]
+    assert path.read_text(encoding="utf-8") == "KEY-2\n"
+    assert ledger.get_state("d1") == "sent"
+    assert query.message.edits[-1][0].endswith("✅ Позиция отправлена покупателю ещё раз.")
+    # Повторное нажатие — выдача уже завершена, второй раз не отправляется.
+    query = _notif_query("adn:resend:d1")
+    asyncio.run(ad_panel.cb_notify_resend(query, fixer))
+    assert len(sent) == 1 and "уже завершена" in query.answers[0][0]
+
+
+def test_doubtful_restore_returns_item_to_stock_front(fixer, tmp_path):
+    """«↩️ Вернуть на склад» — KEY-1 возвращается в начало склада, один раз."""
+    from fixer.tg.handlers import autodelivery as ad_panel
+
+    path, ledger = _doubtful_deal(fixer, tmp_path)
+    query = _notif_query("adn:restore:d1")
+    asyncio.run(ad_panel.cb_notify_restore(query, fixer))
+    assert path.read_text(encoding="utf-8") == "KEY-1\nKEY-2\n"
+    assert ledger.get_state("d1") == "restored"
+    query = _notif_query("adn:restore:d1")
+    asyncio.run(ad_panel.cb_notify_restore(query, fixer))
+    assert path.read_text(encoding="utf-8") == "KEY-1\nKEY-2\n"  # не задвоилось
+
+
+def test_doubtful_notification_buttons(fixer, tmp_path):
+    """Уведомление «Выдача под вопросом»: причина и три кнопки по сделке."""
+    from fixer.tg.notifications import Notifier
+
+    _doubtful_deal(fixer, tmp_path)
+    sent = []
+
+    class Bot:
+        async def send_message(self, chat_id, text, reply_markup=None, **_):
+            sent.append((text, reply_markup))
+            return SimpleNamespace(message_id=1, chat=SimpleNamespace(id=chat_id))
+
+    fixer.account.get_deal = lambda deal_id: None
+    notifier = Notifier(fixer, Bot(), SimpleNamespace(all_ids={1}))
+    asyncio.run(notifier.notify_delivery_interrupted("d1", "Лот 1", error="Operation timed out"))
+    text, markup = sent[0]
+    assert "Выдача под вопросом" in text and "Operation timed out" in text
+    assert [b.callback_data for row in markup.inline_keyboard for b in row] == [
+        "adn:done:d1", "adn:resend:d1", "adn:restore:d1"]

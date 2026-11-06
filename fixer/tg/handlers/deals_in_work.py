@@ -33,7 +33,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from loguru import logger
 
-from playerokapi.autodelivery import AutoDeliveryManager
+from playerokapi.autodelivery import AutoDeliveryManager, send_delivery
 from playerokapi.common.enums import ItemDealDirections, ItemDealStatuses
 
 from ... import stocks
@@ -174,7 +174,7 @@ def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: st
 def give_state(fixer, deal, force: bool = False) -> str:
     """Можно ли выдать товар со склада: ready / none / empty / given.
 
-    `force` — выдать ещё раз по прерванной выдаче (журнал «reserved»)."""
+    `force` — выдать ещё раз по прерванной выдаче (журнал «reserved»/«doubtful»)."""
     manager = getattr(fixer, "autodelivery_manager", None)
     if manager is None:
         return "none"
@@ -184,7 +184,7 @@ def give_state(fixer, deal, force: bool = False) -> str:
     ledger = getattr(manager, "ledger", None)
     if ledger is not None:
         state = ledger.get_state(deal.id)
-        if state == "sent" or (state == "reserved" and not force):
+        if state == "sent" or (state in ("reserved", "doubtful") and not force):
             return "given"
     with suppress(Exception):
         if stocks.size(fixer, stock) <= 0:
@@ -195,7 +195,8 @@ def give_state(fixer, deal, force: bool = False) -> str:
 def deliver_from_stock(fixer, deal, chat_id: str, force: bool = False) -> tuple[str, str | None]:
     """Забирает позицию со склада и шлёт покупателю. Возвращает (итог, ошибка).
 
-    Итог: ``ok`` / ``none`` / ``empty`` / ``given`` / ``failed``. Синхронно — звать из потока.
+    Итог: ``ok`` / ``none`` / ``empty`` / ``given`` / ``failed`` / ``doubtful`` (Playerok не ответил,
+    чат проверить не удалось — позиция закреплена за сделкой). Синхронно — звать из потока.
     """
     stocks.resolve_delivery(fixer, deal, fetch=True)
     state = give_state(fixer, deal, force)
@@ -210,18 +211,24 @@ def deliver_from_stock(fixer, deal, chat_id: str, force: bool = False) -> tuple[
         return "empty", None
     ledger = getattr(manager, "ledger", None)
     if ledger is not None:
-        ledger.mark_reserved(deal.id, name, stock)
-    try:
-        fixer.account.send_message(chat_id, manager.format_delivery_text(value))
-    except Exception as exc:
-        logger.warning("[в работе] Товар по сделке {} не отправлен — возвращаю на склад: {}", deal.id, exc)
+        ledger.mark_reserved(deal.id, name, stock, value)
+    result, error = send_delivery(fixer.account, chat_id, manager.format_delivery_text(value))
+    if result == "doubtful":
+        logger.warning("[в работе] Выдача по сделке {} под вопросом — позиция закреплена за сделкой", deal.id)
+        if ledger is not None:
+            ledger.mark_doubtful(deal.id)
+        with suppress(Exception):
+            manager.note_result(deal.id, "doubtful", error)
+        return "doubtful", error
+    if result != "sent":
+        logger.warning("[в работе] Товар по сделке {} не отправлен — возвращаю на склад: {}", deal.id, error)
         try:
             manager.restore(stock, value)
             if ledger is not None:
                 ledger.mark_restored(deal.id)
         except Exception:
             logger.error("[в работе] Не удалось вернуть товар на склад {!r}", stock)
-        return "failed", str(exc).strip() or type(exc).__name__
+        return "failed", error
     if ledger is not None:
         ledger.mark_sent(deal.id)
     with suppress(Exception):
@@ -435,6 +442,12 @@ async def cb_give(query: CallbackQuery, fixer) -> None:
         await _answer(query, l10n("dw_give_no_chat"), alert=True)
         return
     result, error = await asyncio.to_thread(deliver_from_stock, fixer, deal, chat_id)
+    if result == "doubtful":
+        from .autodelivery import _notify_doubtful
+        await _answer(query, l10n("dw_give_doubtful"), alert=True)
+        await _notify_doubtful(fixer, deal.id, error)
+        await show_card(query, fixer, deal)
+        return
     if result == "failed":
         await _answer(query, l10n("dw_give_failed", error=(error or "?")[:150]), alert=True)
         return
