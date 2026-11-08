@@ -529,14 +529,35 @@ STRINGS = {
     "ad_btn_deactivate": "🛑 Auto-pause: {state}",
     "ad_btn_delete_stock": "🗑 Delete stock",
     "ad_btn_add_lot": "➕ Add item",
-    "ad_add_lot_title": "➕ <b>Add item: {stock}</b>\n\nPick an item to deliver from this stock.\n✅ — already here, 📦N — linked to stock N (will move here).",
+    "ad_add_lot_title": (
+        "➕ <b>Add item: {stock}</b>\n\n"
+        "Pick an item. An item without a stock will be auto-delivered from here (this becomes its main stock). "
+        "For an item that already has a stock, this one is added as an extra stock — manual delivery only.\n"
+        "✅ — main here, ➕ — extra here, 📦N — main stock N."
+    ),
     "ad_add_lot_empty": "No items found on Playerok.",
     "ad_lot_added": "✅ Item linked: {name}",
     "ad_lot_already": "This item is already delivered from this stock.",
+    "ad_lot_already_extra": "This stock is already an extra stock of this item.",
+    "ad_lot_added_extra": "➕ Added as an extra stock for: {name}. Manual delivery only — «📦 Extra».",
+    "ad_stock_line_extra_lot": "➕ {name} <i>(extra)</i>",
+    "ad_stock_extra_lots": "➕ Extra stock for items ({count}) — manual delivery:",
+    "ad_lot_extras": "➕ Extra stocks — manual delivery («📦 Extra»):",
+    "ad_lot_extra_line": "• {stock} ({left})",
+    "ad_btn_open_extra": "➕ {stock}",
+    "ad_btn_remove_extra": "✖️ Remove",
+    "ad_btn_add_extra": "➕ Extra stock",
+    "ad_choose_extra": (
+        "Pick an extra stock. It is delivered from manually only — the «📦 Extra» button under "
+        "«New deal» and in «⏳ Deals in progress». Auto-delivery stays on the main stock."
+    ),
+    "ad_extra_added": "➕ Extra stock added: {stock}.",
+    "ad_extra_removed": "✖️ Extra stock removed: {stock} (the stock and its entries remain).",
 
     "ad_delete_confirm": (
         "🗑 Delete {name}?\n"
-        "Items to unlink: {lots}. The stock file stays on disk: <code>{file}</code>"
+        "Items to unlink (main stock): {lots}. Removed as extra from items: {extra}.\n"
+        "The stock file stays on disk: <code>{file}</code>"
     ),
     "ad_btn_delete_yes": "✅ Delete",
     "ad_stock_deleted": "🗑 Stock \"{name}\" deleted.",
@@ -742,6 +763,24 @@ STRINGS = {
     "deal_confirm_ok": '✅ Delivery confirmed.',
     "deal_btn_collapse": '➖ Collapse',
     "deal_btn_confirm": '✅ Confirm delivery',
+    "deal_btn_confirm_short": '✅ Confirm',
+    "deal_btn_extra": '📦 Extra',
+    "dx_title": "📦 <b>Delivery from an extra stock</b>\n🎁 {item}\n👤 Buyer: {buyer}",
+    "dx_choose": "📦 <b>Deliver from an extra stock</b> — pick a stock:",
+    "dx_confirm": (
+        "📦 <b>Deliver from the extra stock?</b>\n"
+        "Stock: {stock}\n"
+        "The buyer will get one entry in the deal chat."
+    ),
+    "dx_btn_yes": '✅ Deliver',
+    "dx_btn_back": '↩️ Back',
+    "dx_sample_stock": "Stock 2 (Bonus) · 5 pcs",
+    "dx_none": '📦 The item of this deal has no extra stock.',
+    "dx_ok": '📦 Sent to the buyer from «{stock}».',
+    "dx_empty": '📦 Extra stock «{stock}» is empty.',
+    "dx_failed": '❌ Not sent, the entry went back to the stock: {error}',
+    "dx_doubtful": '⚠️ Playerok did not respond, delivery is unknown. The entry was taken from the stock (text in the log) — check the deal chat.',
+    "dx_test": '📦 This is a test notification — nothing was sent to the buyer.',
     "notif_new_deal_short": (
         '🛒 <b>Section:</b> {section}\n'
         '🎁 <b>Item:</b> {item}\n'

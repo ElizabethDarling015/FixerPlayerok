@@ -229,9 +229,11 @@ def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", no
         actions.append(InlineKeyboardButton(text=l10n("it_btn_publish"), callback_data=f"it:pub:{item.id}"))
     if actions:
         builder.row(*actions)
-    builder.row(InlineKeyboardButton(text=l10n("it_btn_autodelivery"), callback_data=f"adl:{item.id}"))
+    # «📦 Автовыдача» и «🌐 Открыть на сайте» — в один ряд.
+    last = [InlineKeyboardButton(text=l10n("it_btn_autodelivery"), callback_data=f"adl:{item.id}")]
     if getattr(item, "slug", None):
-        builder.row(InlineKeyboardButton(text=l10n("it_btn_site"), url=f"https://playerok.com/products/{item.slug}"))
+        last.append(InlineKeyboardButton(text=l10n("it_btn_site"), url=f"https://playerok.com/products/{item.slug}"))
+    builder.row(*last)
     builder.row(*nav_row(l10n, back))
     return text, builder.as_markup()
 

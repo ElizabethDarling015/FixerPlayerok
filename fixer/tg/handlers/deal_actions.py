@@ -6,7 +6,12 @@
   (тот же запрос `updateDeal → SENT`, что делает кнопка на сайте), затем алерт
   и то же сворачивание. При ошибке — алерт с причиной, кнопки остаются.
 
-Нажатие любой из кнопок убирает обе. Всё нужное — в самой кнопке (ID сделки) и в тексте
+* «📦 Выдать доп.» (третьей в ряду — только если у лота есть доп. склад) — одна позиция
+  с доп. склада. Всё в этом же сообщении: при нескольких доп. складах — выбор склада, затем
+  подтверждение «✅ Выдать» / «↩️ Назад»; после выдачи (или «Назад») — снова уведомление
+  с прежними кнопками. Подтверждение — каждый раз.
+
+«Подтвердить» и «Свернуть» убирают все кнопки. Всё нужное — в самой кнопке (ID сделки) и в тексте
 уведомления, поэтому кнопки работают и после перезапуска бота.
 """
 from __future__ import annotations
@@ -17,7 +22,7 @@ from contextlib import suppress
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, LinkPreviewOptions
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from loguru import logger
 
 from playerokapi.common.enums import ItemDealStatuses
@@ -100,6 +105,170 @@ async def collapse(query: CallbackQuery, fixer) -> None:
 async def cb_collapse(query: CallbackQuery, fixer) -> None:
     await collapse(query, fixer)
     await _answer(query)
+
+
+# ----------------------------------------------------------------------
+# «📦 Выдать доп.»
+# ----------------------------------------------------------------------
+
+#: Разделитель уведомлений; блок выдачи с доп. дописывается после него и начинается с 📦.
+SEPARATOR = "━━━━━━━━━━━━━━━━━━━"
+_EXTRA_MARK = f"\n{SEPARATOR}\n📦"
+TEST_DEAL = "test"
+
+
+def _message_html(message) -> str:
+    if message is None or not hasattr(message, "caption"):
+        return ""
+    return message.html_text if (message.caption or message.text) else ""
+
+
+def strip_extra_block(text: str) -> str:
+    """Текст уведомления без дописанного блока «Выдать с доп. склада»."""
+    index = text.find(_EXTRA_MARK)
+    return text[:index] if index >= 0 else text
+
+
+async def _edit(message, text: str, markup) -> None:
+    try:
+        if message.photo or message.caption is not None:
+            await message.edit_caption(caption=text, reply_markup=markup)
+        else:
+            await message.edit_text(text, reply_markup=markup,
+                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
+    except TelegramBadRequest as exc:
+        logger.debug("[deal] уведомление не изменено: {}", exc)
+
+
+def _with_close(markup: InlineKeyboardMarkup, close) -> InlineKeyboardMarkup:
+    rows = [list(row) for row in markup.inline_keyboard]
+    if close is not None:
+        rows.extend(list(row) for row in close.inline_keyboard)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _show_extra_step(query: CallbackQuery, fixer, deal_id: str, block: str, rows) -> None:
+    """Уведомление + блок выбора/подтверждения; «❌ Закрыть» образца остаётся последним рядом."""
+    message = query.message
+    close = _close_only(message)
+    text = strip_extra_block(_message_html(message)) + _EXTRA_MARK[:-1] + block
+    markup = _with_close(InlineKeyboardMarkup(inline_keyboard=rows), close)
+    await _edit(message, text, markup)
+
+
+async def restore_new_deal(query: CallbackQuery, fixer, deal_id: str, extra: bool = True) -> None:
+    """Обратно к уведомлению «Новая сделка» с его кнопками (`extra=False` — доп. складов у лота
+    больше нет, «📦 Выдать доп.» не возвращается)."""
+    from ..notifications import new_deal_keyboard
+
+    message = query.message
+    if message is None or not hasattr(message, "caption"):
+        return
+    close = _close_only(message)
+    test = deal_id == TEST_DEAL
+    markup = new_deal_keyboard(fixer.l10n, deal_id, extra=extra, test=test)
+    await _edit(message, strip_extra_block(_message_html(message)), _with_close(markup, close))
+
+
+def _back_button(l10n, deal_id: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=l10n("dx_btn_back"), callback_data=f"dl:xb:{deal_id}")
+
+
+async def _load_deal_extras(query: CallbackQuery, fixer, deal_id: str):
+    """(сделка, доп. склады) — или (None, None), если уже показан алерт."""
+    from ... import stocks
+
+    l10n = fixer.l10n
+    if fixer.account is None or not getattr(fixer, "playerok_connected", True):
+        await _answer(query, l10n("deal_confirm_offline"), alert=True)
+        return None, None
+    try:
+        deal = await asyncio.to_thread(fixer.account.get_deal, deal_id)
+        extras = await asyncio.to_thread(stocks.extra_stocks_for_deal, fixer, deal, True)
+    except Exception as exc:
+        logger.warning("[deal] Сделка {} для выдачи с доп. не загрузилась: {}", deal_id, exc)
+        await _answer(query, l10n("dw_give_failed", error=str(exc)[:150]), alert=True)
+        return None, None
+    if not extras:
+        await _answer(query, l10n("dx_none"), alert=True)
+        await restore_new_deal(query, fixer, deal_id, extra=False)
+        return None, None
+    return deal, extras
+
+
+@router.callback_query(F.data.startswith("dl:x:") | F.data.startswith("dl:xs:"))
+async def cb_extra(query: CallbackQuery, fixer) -> None:
+    """«📦 Выдать доп.» → выбор доп. склада (если их несколько) → подтверждение."""
+    from .deals_in_work import (extra_choose_block, extra_choose_buttons, extra_confirm_block,
+                                stock_at, stock_number)
+
+    l10n = fixer.l10n
+    parts = query.data.split(":")
+    deal_id = parts[2]
+    if deal_id == TEST_DEAL:
+        # Образец: склад-пример, ничего не загружается и не отправляется.
+        block = l10n("dx_confirm", stock=html.escape(l10n("dx_sample_stock")))
+        rows = [[InlineKeyboardButton(text=l10n("dx_btn_yes"), callback_data=f"dl:xok:{TEST_DEAL}:0"),
+                 _back_button(l10n, TEST_DEAL)]]
+        await _answer(query)
+        await _show_extra_step(query, fixer, deal_id, block, rows)
+        return
+    deal, extras = await _load_deal_extras(query, fixer, deal_id)
+    if deal is None:
+        return
+    stock = None
+    if parts[1] == "xs" and len(parts) > 3 and parts[3].lstrip("-").isdigit():
+        stock = stock_at(fixer, int(parts[3]))
+        if stock not in extras:
+            stock = None
+    elif len(extras) == 1:
+        stock = extras[0]
+    if stock is None:
+        block = extra_choose_block(fixer)
+        rows = extra_choose_buttons(fixer, extras, f"dl:xs:{deal_id}") + [[_back_button(l10n, deal_id)]]
+    else:
+        block = extra_confirm_block(fixer, stock)
+        rows = [[InlineKeyboardButton(text=l10n("dx_btn_yes"),
+                                      callback_data=f"dl:xok:{deal_id}:{stock_number(fixer, stock)}"),
+                 _back_button(l10n, deal_id)]]
+    await _answer(query)
+    await _show_extra_step(query, fixer, deal_id, block, rows)
+
+
+@router.callback_query(F.data.startswith("dl:xb:"))
+async def cb_extra_back(query: CallbackQuery, fixer) -> None:
+    await _answer(query)
+    await restore_new_deal(query, fixer, query.data.split(":")[2])
+
+
+@router.callback_query(F.data.startswith("dl:xok:"))
+async def cb_extra_ok(query: CallbackQuery, fixer) -> None:
+    """«✅ Выдать»: позиция с доп. склада — в чат сделки, затем снова уведомление."""
+    from .deals_in_work import deliver_extra, extra_result_text, stock_at
+
+    l10n = fixer.l10n
+    parts = query.data.split(":")
+    deal_id = parts[2]
+    if deal_id == TEST_DEAL:
+        await _answer(query, l10n("dx_test"), alert=True)
+        await restore_new_deal(query, fixer, deal_id)
+        return
+    deal, extras = await _load_deal_extras(query, fixer, deal_id)
+    if deal is None:
+        return
+    stock = stock_at(fixer, int(parts[3])) if len(parts) > 3 and parts[3].isdigit() else None
+    chat_id = getattr(getattr(deal, "chat", None), "id", None)
+    if not chat_id:
+        chat_id = parse_deal_notification(query.message.caption or query.message.text or "").get("chat_id")
+    if not chat_id or chat_id == "—":
+        await _answer(query, l10n("dw_give_no_chat"), alert=True)
+        return
+    if stock not in extras:
+        result, error = "none", None
+    else:
+        result, error = await asyncio.to_thread(deliver_extra, fixer, deal, chat_id, stock)
+    await _answer(query, extra_result_text(l10n, result, error, stock or "?"), alert=True)
+    await restore_new_deal(query, fixer, deal_id)
 
 
 @router.callback_query(F.data == "dl:test")

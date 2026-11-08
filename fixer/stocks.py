@@ -239,6 +239,16 @@ def stock_for_deal(fixer, deal, fetch: bool = False) -> str | None:
     return None
 
 
+def extra_stocks_for_deal(fixer, deal, fetch: bool = False) -> list[str]:
+    """Доп. склады лота сделки (выдача с них — только вручную). Пусто — если лот не привязан
+    или это «двойник»."""
+    match = resolve_delivery(fixer, deal, fetch=fetch)
+    if match is None or not match.exact:
+        return []
+    known = fixer.autodelivery_config.stocks
+    return [name for name in match.lot.extra_stocks if name in known]
+
+
 def refresh(fixer, items) -> None:
     """Сверяет привязки с лотами витрины (новые названия, картинки, старый формат)."""
     try:

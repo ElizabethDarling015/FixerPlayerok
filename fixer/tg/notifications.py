@@ -445,12 +445,18 @@ def delivery_reason(l10n, result: str, error: str | None, stock: str | None) -> 
     return l10n("adn_reason_failed", error=_esc(text[:200] or "?"))
 
 
-def new_deal_keyboard(l10n, deal_id: str | None):
-    """Кнопки под «Новой сделкой»: подтвердить выдачу (если есть ID сделки) и свернуть."""
+def new_deal_keyboard(l10n, deal_id: str | None, extra: bool = False, test: bool = False):
+    """Кнопки под «Новой сделкой» — один ряд: подтвердить выдачу (если есть ID сделки), свернуть
+    и, если у лота есть доп. склад, «📦 Выдать доп.» (тогда «Подтвердить» — короче, чтобы три
+    кнопки поместились). `test` — образец из «Настройки → Тесты»: ничего не уходит на Playerok."""
     row = []
+    extra = extra and bool(deal_id)
     if deal_id:
-        row.append(InlineKeyboardButton(text=l10n("deal_btn_confirm"), callback_data=f"dl:ok:{deal_id}"))
+        confirm = l10n("deal_btn_confirm_short") if extra else l10n("deal_btn_confirm")
+        row.append(InlineKeyboardButton(text=confirm, callback_data="dl:test" if test else f"dl:ok:{deal_id}"))
     row.append(InlineKeyboardButton(text=l10n("deal_btn_collapse"), callback_data="dl:min"))
+    if extra:
+        row.append(InlineKeyboardButton(text=l10n("deal_btn_extra"), callback_data=f"dl:x:{deal_id}"))
     return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
@@ -1126,8 +1132,16 @@ class Notifier:
         )
         # Кнопки — пока сделка оплачена и ждёт выдачи; «Свернуть» есть всегда.
         deal_id = getattr(deal, "id", None) if raw_status == "PAID" else None
+        extra = False
+        if deal_id:
+            # Есть ли у лота доп. склад → кнопка «📦 Выдать доп.» (сделка дозапрашивается, только
+            # если в ней нет ни даты создания лота, ни картинки; ответ запоминается).
+            try:
+                extra = bool(await asyncio.to_thread(stocks.extra_stocks_for_deal, self.fixer, deal, True))
+            except Exception:
+                logger.exception("Не удалось проверить доп. склады лота сделки {}", deal_id)
         sent = await self._send_all(text, photo_url=photo, remember_chat=deal_chat_id,
-                                    reply_markup=new_deal_keyboard(l10n, deal_id))
+                                    reply_markup=new_deal_keyboard(l10n, deal_id, extra=extra))
         # Если лот уже успели восстановить — реакция (⚡/🤔/👎) встанет сразу.
         await self.deal_reactions.add_messages(self.bot, getattr(deal, "id", None), sent)
 

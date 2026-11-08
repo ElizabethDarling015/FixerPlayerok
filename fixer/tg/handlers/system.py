@@ -16,7 +16,8 @@ from loguru import logger
 
 from ...self_update import DEFAULT_REPO, check_versions, update_from_github
 from ..chat_kinds import SUPPORT_TITLE
-from ..notifications import build_new_deal_text, build_payout_details, build_started_text, started_keyboard
+from ..notifications import (build_new_deal_text, build_payout_details, build_started_text, new_deal_keyboard,
+                             started_keyboard)
 from .common import nav_row, pager_row, safe_edit
 from .menu import build_main_menu
 
@@ -297,8 +298,8 @@ async def cb_test_support_in_deal(query: CallbackQuery, fixer) -> None:
 @router.callback_query(F.data == "test:new_deal")
 async def cb_test_new_deal(query: CallbackQuery, fixer) -> None:
     """Образец: новая сделка — отдельным сообщением, как настоящая: с обложкой лота (берётся
-    обложка первого лота аккаунта) и теми же кнопками («Подтвердить выдачу» в образце ничего
-    не отправляет на Playerok). Если Playerok не подключён — без фото."""
+    обложка первого лота аккаунта) и теми же кнопками, что у лота с доп. складом («Подтвердить» и
+    «Выдать доп.» в образце ничего не отправляют на Playerok). Если Playerok не подключён — без фото."""
     l10n = fixer.l10n
     text = build_new_deal_text(
         l10n,
@@ -309,10 +310,8 @@ async def cb_test_new_deal(query: CallbackQuery, fixer) -> None:
         chat_id="123e4567-e89b-42d3-a456-426614174000",
         autodelivery=False,
     )
-    markup = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text=l10n("deal_btn_confirm"), callback_data="dl:test"),
-        InlineKeyboardButton(text=l10n("deal_btn_collapse"), callback_data="dl:min"),
-    ]])
+    # Как у лота с доп. складом: «✅ Подтвердить · ➖ Свернуть · 📦 Выдать доп.».
+    markup = new_deal_keyboard(l10n, "test", extra=True, test=True)
     await _send_sample_with_photo(query, fixer, text, markup)
     await query.answer("🛒 Отправлено отдельным сообщением")
 

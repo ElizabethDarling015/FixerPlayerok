@@ -15,6 +15,9 @@
   (по нажатию — даже если тумблер автовыдачи выключен) и отмечает выдачу в журнале, чтобы
   товар не ушёл дважды. Нет склада, склад пуст или товар уже выдан — кнопка-заглушка
   отвечает всплывающим сообщением. Выдачу она не подтверждает — это отдельная кнопка.
+* «📦 Выдать доп.» (вторым рядом, если у лота есть доп. склады) — одна позиция с доп. склада,
+  каждый раз через экран подтверждения (при нескольких доп. складах — сначала выбор склада).
+  В журнал выдач не пишется: выдача с доп. не мешает основной и может повторяться.
 """
 from __future__ import annotations
 
@@ -120,11 +123,13 @@ def build_list(l10n, deals: list, page: int, sections: dict | None = None,
 
 
 def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: str | None,
-               sent: bool, give_state: str, done: bool = False, refunded: bool = False) -> tuple[str, object]:
+               sent: bool, give_state: str, done: bool = False, refunded: bool = False,
+               extra: bool = False) -> tuple[str, object]:
     """Карточка сделки.
 
     `give_state` — состояние кнопки «Выдать со склада»: ``ready`` / ``none`` (склада нет) /
-    ``empty`` (склад пуст) / ``given`` (уже выдано). `done` — выдача только что подтверждена,
+    ``empty`` (склад пуст) / ``given`` (уже выдано). `extra` — у лота есть доп. склады
+    (кнопка «📦 Выдать доп.»). `done` — выдача только что подтверждена,
     сделки в работе больше нет: остаётся только навигация. `refunded` — только что оформлен
     возврат (тоже только навигация).
     """
@@ -163,6 +168,8 @@ def build_card(l10n, deal, *, section: str | None, date: str | None, chat_id: st
         give_text = l10n("dw_btn_given") if give_state == "given" else l10n("dw_btn_give")
         builder.row(confirm, InlineKeyboardButton(text=give_text, callback_data=f"dw:give:{deal.id}"),
                     InlineKeyboardButton(text=l10n("dw_btn_refund"), callback_data=f"dw:rb:{deal.id}"))
+        if extra:
+            builder.row(InlineKeyboardButton(text=l10n("deal_btn_extra"), callback_data=f"dw:x:{deal.id}"))
     builder.row(*nav_row(l10n, "dw:back"))
     return text, builder.as_markup()
 
@@ -237,6 +244,44 @@ def deliver_from_stock(fixer, deal, chat_id: str, force: bool = False) -> tuple[
     return "ok", None
 
 
+def deliver_extra(fixer, deal, chat_id: str, stock: str) -> tuple[str, str | None]:
+    """Одна позиция с доп. склада `stock` покупателю. Возвращает (итог, ошибка).
+
+    Итог: ``ok`` / ``none`` (склад больше не доп. у этого лота) / ``empty`` / ``failed`` (позиция
+    вернулась на склад) / ``doubtful`` (Playerok не ответил — позиция снята со склада, её текст
+    в логе). Журнал выдач не трогается. Синхронно — звать из потока.
+    """
+    manager = getattr(fixer, "autodelivery_manager", None)
+    if manager is None or stock not in stocks.extra_stocks_for_deal(fixer, deal, fetch=True):
+        return "none", None
+    # Мимо тумблера автовыдачи: вы нажали кнопку сами.
+    value = AutoDeliveryManager.reserve(manager, stock)
+    if value is None:
+        return "empty", None
+    result, error = send_delivery(fixer.account, chat_id, manager.format_delivery_text(value))
+    if result == "doubtful":
+        logger.warning("[доп. склад] Выдача по сделке {} под вопросом — позиция снята со склада {!r}: {!r}",
+                       deal.id, stock, value)
+        return "doubtful", error
+    if result != "sent":
+        logger.warning("[доп. склад] Товар по сделке {} не отправлен — возвращаю на склад {!r}: {}",
+                       deal.id, stock, error)
+        try:
+            manager.restore(stock, value)
+        except Exception:
+            logger.error("[доп. склад] Не удалось вернуть товар на склад {!r}: {!r}", stock, value)
+        return "failed", error
+    logger.info("[доп. склад] Товар со склада {!r} выдан вручную (сделка {})", stock, deal.id)
+    return "ok", None
+
+
+def extra_result_text(l10n, result: str, error: str | None, stock: str) -> str:
+    """Всплывающее сообщение по итогу выдачи с доп. склада."""
+    if result in ("failed", "doubtful"):
+        return l10n("dx_" + result, error=(error or "?")[:100])
+    return l10n("dx_" + result, stock=stock)
+
+
 # ----------------------------------------------------------------------
 # Хендлеры
 # ----------------------------------------------------------------------
@@ -285,8 +330,11 @@ async def card_view(fixer, deal, *, done: bool = False, refunded: bool = False) 
         sent = tracker.is_sent(deal.id)
     else:
         sent = raw_status(deal) not in (None, "PAID")
+    extra = False
+    with suppress(Exception):
+        extra = bool(stocks.extra_stocks_for_deal(fixer, deal))
     return build_card(fixer.l10n, deal, section=section, date=date, chat_id=chat_id, sent=sent,
-                      give_state=give_state(fixer, deal), done=done, refunded=refunded)
+                      give_state=give_state(fixer, deal), done=done, refunded=refunded, extra=extra)
 
 
 async def show_card(query: CallbackQuery, fixer, deal, *, done: bool = False, refunded: bool = False) -> None:
@@ -453,6 +501,123 @@ async def cb_give(query: CallbackQuery, fixer) -> None:
         return
     await _answer(query, l10n("dw_give_" + result), alert=True)
     await show_card(query, fixer, deal)
+
+
+# ----------------------------------------------------------------------
+# Выдача с доп. склада (общие экраны — и для «Новой сделки», см. deal_actions.py)
+# ----------------------------------------------------------------------
+
+def stock_number(fixer, stock: str) -> int:
+    names = list(fixer.autodelivery_config.stocks)
+    return names.index(stock) if stock in names else -1
+
+
+def stock_at(fixer, index: int) -> str | None:
+    names = list(fixer.autodelivery_config.stocks)
+    return names[index] if 0 <= index < len(names) else None
+
+
+def extra_stock_label(fixer, stock: str) -> str:
+    """«Склад 2 (Бонус) · 3 шт.» — для кнопок и экрана подтверждения."""
+    label = fixer.l10n("ad_stock_label", number=stock_number(fixer, stock) + 1, name=stock)
+    return f"{label} · {stocks.left_text(fixer, stock)}"
+
+
+def extra_choose_block(fixer) -> str:
+    return fixer.l10n("dx_choose")
+
+
+def extra_confirm_block(fixer, stock: str) -> str:
+    return fixer.l10n("dx_confirm", stock=html.escape(extra_stock_label(fixer, stock)))
+
+
+def extra_choose_buttons(fixer, extras: list[str], prefix: str) -> list[list[InlineKeyboardButton]]:
+    """По кнопке на доп. склад: `{prefix}:{номер склада}`."""
+    return [[InlineKeyboardButton(text=extra_stock_label(fixer, name),
+                                  callback_data=f"{prefix}:{stock_number(fixer, name)}")]
+            for name in extras]
+
+
+def build_extra_screen(fixer, deal, stock: str | None, extras: list[str]) -> tuple[str, object]:
+    """Карточка сделки → «📦 Выдать доп.»: выбор доп. склада (если их несколько) или подтверждение."""
+    l10n = fixer.l10n
+    head = l10n("dx_title", item=html.escape(_item_name(deal)), buyer=html.escape(_buyer(deal)))
+    builder = InlineKeyboardBuilder()
+    if stock is None:
+        text = head + "\n" + SEPARATOR + "\n" + extra_choose_block(fixer)
+        for row in extra_choose_buttons(fixer, extras, f"dw:xs:{deal.id}"):
+            builder.row(*row)
+        builder.row(InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"dw:o:{deal.id}"))
+    else:
+        text = head + "\n" + SEPARATOR + "\n" + extra_confirm_block(fixer, stock)
+        builder.row(InlineKeyboardButton(text=l10n("dx_btn_yes"),
+                                         callback_data=f"dw:xok:{deal.id}:{stock_number(fixer, stock)}"),
+                    InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"dw:o:{deal.id}"))
+    return text, builder.as_markup()
+
+
+async def _deal_chat_id(fixer, deal) -> str | None:
+    notifier = getattr(fixer, "notifier", None)
+    with suppress(Exception):
+        if notifier is not None:
+            return await notifier._resolve_deal_chat_id(deal)
+    return getattr(getattr(deal, "chat", None), "id", None)
+
+
+@router.callback_query(F.data.startswith("dw:x:") | F.data.startswith("dw:xs:"))
+async def cb_extra(query: CallbackQuery, fixer) -> None:
+    """«📦 Выдать доп.»: выбор склада (если доп. складов несколько) → подтверждение."""
+    l10n = fixer.l10n
+    parts = query.data.split(":")
+    deal = _deal(fixer, parts[2])
+    if deal is None:
+        await _answer(query, l10n("dw_gone"), alert=True)
+        await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
+        return
+    extras = await asyncio.to_thread(stocks.extra_stocks_for_deal, fixer, deal, True)
+    if not extras:
+        await _answer(query, l10n("dx_none"), alert=True)
+        await show_card(query, fixer, deal)
+        return
+    stock = None
+    if parts[1] == "xs":
+        stock = stock_at(fixer, _to_int(parts[3]) if len(parts) > 3 else -1)
+        if stock not in extras:
+            stock = None
+    elif len(extras) == 1:
+        stock = extras[0]
+    await _answer(query)
+    await safe_edit(query.message, *build_extra_screen(fixer, deal, stock, extras))
+
+
+@router.callback_query(F.data.startswith("dw:xok:"))
+async def cb_extra_ok(query: CallbackQuery, fixer) -> None:
+    l10n = fixer.l10n
+    parts = query.data.split(":")
+    deal = _deal(fixer, parts[2])
+    if deal is None:
+        await _answer(query, l10n("dw_gone"), alert=True)
+        await show_list(query, fixer, _last_page.get(query.from_user.id, 0))
+        return
+    if _offline(fixer):
+        await _answer(query, l10n("deal_confirm_offline"), alert=True)
+        return
+    stock = stock_at(fixer, _to_int(parts[3]) if len(parts) > 3 else -1)
+    chat_id = await _deal_chat_id(fixer, deal)
+    if not chat_id:
+        await _answer(query, l10n("dw_give_no_chat"), alert=True)
+        return
+    result, error = ("none", None) if stock is None else await asyncio.to_thread(
+        deliver_extra, fixer, deal, chat_id, stock)
+    await _answer(query, extra_result_text(l10n, result, error, stock or "?"), alert=True)
+    await show_card(query, fixer, deal)
+
+
+def _to_int(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        return -1
 
 
 # ----------------------------------------------------------------------

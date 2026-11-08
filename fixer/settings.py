@@ -300,6 +300,20 @@ class AutoDeliveryLot(BaseModel):
     created_at: str = ""
     #: ID картинки лота.
     image_id: str = ""
+    #: Дополнительные склады лота: с них товар выдаётся только вручную — кнопкой
+    #: «📦 Выдать доп.» под «Новой сделкой» и в карточке «⏳ Сделок в работе».
+    #: Автовыдача всегда идёт с основного склада (`stock`), даже если он пуст.
+    extra_stocks: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _extras_without_main(self):
+        """Без основного склада и повторов (порядок добавления сохраняется)."""
+        seen: list[str] = []
+        for name in self.extra_stocks:
+            if name and name != self.stock and name not in seen:
+                seen.append(name)
+        self.extra_stocks = seen
+        return self
 
 
 class AutoDeliveryConfig(BaseModel):
@@ -340,12 +354,28 @@ class AutoDeliveryConfig(BaseModel):
         for key, lot in self.lots.items():
             if lot.stock not in self.stocks:
                 raise ValueError(f"лот {lot.name or key!r} ссылается на несуществующий склад {lot.stock!r}")
+            # Пропавший доп. склад (удалён руками из toml) — просто не показываем.
+            lot.extra_stocks = [name for name in lot.extra_stocks if name in self.stocks]
         return self
 
     def lots_of(self, stock: str) -> list[tuple[str, AutoDeliveryLot]]:
-        """Лоты, привязанные к складу: [(ключ, лот)] по названию."""
+        """Лоты, для которых склад основной: [(ключ, лот)] по названию."""
         found = [(key, lot) for key, lot in self.lots.items() if lot.stock == stock]
         return sorted(found, key=lambda pair: (pair[1].name or pair[0]).lower())
+
+    def extra_lots_of(self, stock: str) -> list[tuple[str, AutoDeliveryLot]]:
+        """Лоты, для которых склад дополнительный: [(ключ, лот)] по названию."""
+        found = [(key, lot) for key, lot in self.lots.items() if stock in lot.extra_stocks]
+        return sorted(found, key=lambda pair: (pair[1].name or pair[0]).lower())
+
+    def remove_stock(self, stock: str) -> None:
+        """Удаляет склад: лоты, где он основной, отвязываются целиком (вместе с их доп. складами —
+        чтобы бот не начал сам выдавать с бывшего доп.), у остальных он убирается из доп."""
+        for key, _ in self.lots_of(stock):
+            del self.lots[key]
+        for _, lot in self.extra_lots_of(stock):
+            lot.extra_stocks = [name for name in lot.extra_stocks if name != stock]
+        self.stocks.pop(stock, None)
 
     def lot_by_item_id(self, item_id: str | None) -> tuple[str, AutoDeliveryLot] | None:
         if not item_id:
