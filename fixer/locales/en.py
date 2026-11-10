@@ -496,7 +496,7 @@ STRINGS = {
         'Statistics and the digest are available in online mode.'
     ),
     "st_failed": '⚠️ Could not load sales history from Playerok: {error}',
-    "st_line_refunds": ' · ↩️ {refunds}',
+    "st_line_refunds": ' · ↩️ {count} ({amount})',
     "st_line": '• {day}: <b>{count}</b> pcs · {gross} (net {net})',
     "st_empty": 'No sales in the last 7 days.',
     "st_total_week": '7 days: <b>{count}</b> pcs · <b>{gross}</b> (net {net})',

@@ -96,13 +96,13 @@ def test_stats_text():
     module, fixer = make_module()
     days, today = asyncio.run(module.get_days(30))
     text = build_stats_text(fixer.l10n, days, today)
-    # ↩️ — сумма возвратов (цена лота 297 + 33), а не их количество; в продажи и «на руки» не входит.
+    # ↩️ — количество возвратов и в скобках их сумма (цена лота 297 + 33); в продажи и «на руки» не входит.
     day_line = next(line for line in text.splitlines() if line.startswith(f"• {today.strftime('%d.%m')}:"))
-    assert day_line.endswith("· ↩️ 330 ₽")
+    assert day_line.endswith("· ↩️ 1 (330 ₽)")
     week = next(line for line in text.splitlines() if line.startswith("За 7 дней:"))
     month = next(line for line in text.splitlines() if line.startswith("За 30 дней:"))
-    assert week.startswith("За 7 дней: <b>3</b> шт.") and week.endswith("· ↩️ 330 ₽")
-    assert month.endswith("· ↩️ 330 ₽")
+    assert week.startswith("За 7 дней: <b>3</b> шт.") and week.endswith("· ↩️ 1 (330 ₽)")
+    assert month.endswith("· ↩️ 1 (330 ₽)")
     assert "Возвратов за 30 дней" not in text
 
 

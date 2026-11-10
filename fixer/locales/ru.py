@@ -496,7 +496,7 @@ STRINGS = {
         'Статистика и сводка доступны в онлайн-режиме.'
     ),
     "st_failed": '⚠️ Не удалось загрузить историю продаж с Playerok: {error}',
-    "st_line_refunds": ' · ↩️ {refunds}',
+    "st_line_refunds": ' · ↩️ {count} ({amount})',
     "st_line": '• {day}: <b>{count}</b> шт. · {gross} (на руки {net})',
     "st_empty": 'За последние 7 дней продаж не было.',
     "st_total_week": 'За 7 дней: <b>{count}</b> шт. · <b>{gross}</b> (на руки {net})',
