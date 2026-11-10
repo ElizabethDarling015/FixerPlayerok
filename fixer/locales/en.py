@@ -172,14 +172,18 @@ STRINGS = {
         'Pick a bank or search by name:'
     ),
     "wd_btn_bank_search": '🔍 Find another bank',
-    "wd_btn_repeat": '⚡ Same as last time: {label}',
+    "wd_btn_repeat": '⚡ Last: {label}',
     "wd_site_only": '<i>website only</i>',
-    "wd_methods_header": '<b>Withdraw</b> — methods (fee · limits):',
+    "wd_methods_header": '<b>Methods</b> (fee · limits):',
     "wd_available": '📤 Available to withdraw: <b>{amount}</b>',
     "wd_title": '💳 <b>Balance</b>',
     "btn_withdraw": '💳 Balance',
     "wd_balance": '💰 Balance: <b>{amount}</b>',
     "wd_btn_topup": '➕ Top up',
+    "wd_btn_withdraw": '💸 Withdraw',
+    "wd_out_title": '💸 <b>Withdraw</b>',
+    "wd_history_header": '<b>Withdrawals</b> {first}–{last} of {total}:',
+    "wd_history_empty": 'No withdrawals yet.',
     "wd_btn_method": '💸 Withdraw: {name}',
     # --- Balance top-up ---
     "tp_title": '➕ <b>Top up balance</b>',
@@ -441,7 +445,7 @@ STRINGS = {
     "module_toggled_off": "Module \"{module}\" disabled.",
 
     # --- Global toggles ---
-    "gl_placeholder": "⏳ Coming soon",
+    "gl_placeholder": "➖",
     "gl_title": "🎛 <b>Global toggles</b>\n\nTap a module to enable or disable it:",
     "gl_btn_read_all": "📖 Read all",
     "gl_btn_read_all_n": "📖 Read all ({count})",
@@ -492,7 +496,6 @@ STRINGS = {
         'Statistics and the digest are available in online mode.'
     ),
     "st_failed": '⚠️ Could not load sales history from Playerok: {error}',
-    "st_refunds_month": '↩️ Refunds in 30 days: <b>{refunds}</b>',
     "st_line_refunds": ' · ↩️ {refunds}',
     "st_line": '• {day}: <b>{count}</b> pcs · {gross} (net {net})',
     "st_empty": 'No sales in the last 7 days.',

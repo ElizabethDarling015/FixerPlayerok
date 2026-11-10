@@ -10,10 +10,12 @@
   Данные заявки при этом сразу стираются — повторное нажатие не создаст вторую заявку.
 * Весь диалог идёт в одном сообщении бота: ваши сообщения (телефон, банк, адрес, сумма)
   бот удаляет, а следующий шаг или ошибку («⚠️ …» над экраном) показывает в том же сообщении.
-* Под суммой «Доступно к выводу» — последние выводы (сумма, способ, дата, статус) через
-  разделитель ━━━: столько, сколько влезает в одно сообщение вместе со списком способов.
+* «💳 Баланс»: баланс, доступное к выводу и все выводы (сумма, способ, дата, статус — и
+  успешные, и не прошедшие, и в обработке) страницами по 10, через разделитель ━━━.
+  Кнопки: «⚡ Последний: …», «💸 Вывод | ➕ Пополнить», стрелки страниц, «🏠 Главное меню».
+* «💸 Вывод»: способы с комиссиями и лимитами и кнопки способов, которые бот умеет сам.
 * Последний способ и банк/карта/адрес запоминаются в `storage/withdrawal.json` — кнопка
-  «⚡ Как в прошлый раз» ведёт сразу к вводу суммы. Телефон там не хранится: его отдаёт Playerok.
+  «⚡ Последний: …» ведёт сразу к вводу суммы. Телефон там не хранится: его отдаёт Playerok.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import html
 import json
 import os
 import re
+import time
 from contextlib import suppress
 
 from aiogram import F, Router
@@ -43,10 +46,13 @@ _HIDDEN = {"LOCAL", "PENDING_INCOME"}
 #: Сколько банков СБП показывать кнопками сразу (дальше — поиск по названию).
 TOP_BANKS = 8
 REMEMBER_FILE = os.path.join(STORAGE_DIR, "withdrawal.json")
-#: Сколько последних выводов запрашивать у Playerok (показывается столько, сколько влезет).
-HISTORY_FETCH = 50
-#: Предел текста сообщения Telegram (считаем с HTML-тегами — с запасом).
-MESSAGE_LIMIT = 4096
+#: Выводы загружаются все (страницами Playerok по `HISTORY_FETCH`, не больше
+#: `HISTORY_MAX_REQUESTS` запросов), а показываются по `HISTORY_PER_PAGE`.
+HISTORY_FETCH = 24
+HISTORY_MAX_REQUESTS = 20
+HISTORY_PER_PAGE = 10
+#: Сколько секунд листание страниц выводов идёт без запросов к Playerok.
+SCREEN_CACHE_TTL = 600
 SEPARATOR = "━━━━━━━━━━━━━━━━━━━"
 
 _USDT_RE = re.compile(r"^T[1-9A-HJ-NP-Za-km-z]{33}$")
@@ -170,15 +176,27 @@ def _balance_total(fixer):
     return getattr(balance, "value", None)
 
 
+def _fetch_history(account) -> list:
+    txs: list = []
+    cursor = None
+    for _ in range(HISTORY_MAX_REQUESTS):
+        page = account.get_transactions(HISTORY_FETCH, cursor, {"operation": ["WITHDRAW"]})
+        txs += [t for t in (getattr(page, "transactions", None) or []) if t]
+        info = getattr(page, "page_info", None)
+        next_cursor = getattr(info, "end_cursor", None)
+        if not (getattr(info, "has_next_page", False) and next_cursor and next_cursor != cursor):
+            break
+        cursor = next_cursor
+    return txs
+
+
 async def _history(fixer) -> list:
-    """Последние выводы (транзакции WITHDRAW), сначала новые. Ошибка — пустой список."""
+    """Все выводы (транзакции WITHDRAW), сначала новые. Ошибка — пустой список."""
     try:
-        page = await asyncio.to_thread(fixer.account.get_transactions, HISTORY_FETCH, None,
-                                       {"operation": ["WITHDRAW"]})
+        txs = await asyncio.to_thread(_fetch_history, fixer.account)
     except Exception as exc:
-        logger.warning("[withdraw] Не удалось получить последние выводы: {}", exc)
+        logger.warning("[withdraw] Не удалось получить выводы: {}", exc)
         return []
-    txs = [t for t in (getattr(page, "transactions", None) or []) if t]
     txs.sort(key=lambda t: str(getattr(t, "created_at", "") or ""), reverse=True)
     return txs
 
@@ -220,46 +238,83 @@ def history_entry(l10n, tx, providers: dict, tz=None) -> str:
     )
 
 
+def history_pages(history: list | None) -> int:
+    return max(1, -(-len(history or []) // HISTORY_PER_PAGE))
+
+
+def remembered_label(remembered: dict | None, providers: dict) -> str | None:
+    """Подпись «⚡ Последний: …» или None, если запомненного способа нет (или он пропал)."""
+    if not remembered or remembered.get("provider") not in providers:
+        return None
+    return destination_label({**remembered, "account": providers[remembered["provider"]].saved_account
+                              if remembered["provider"] == "SBP" else remembered.get("account")})
+
+
 def build_main_screen(l10n, providers: dict, withdrawable, remembered: dict | None,
-                      history: list | None = None, tz=None, total=None):
-    head = [l10n("wd_title")]
+                      history: list | None = None, tz=None, total=None, page: int = 0):
+    """«💳 Баланс»: баланс, доступное к выводу и выводы страницей по `HISTORY_PER_PAGE`."""
+    history = history or []
+    pages = history_pages(history)
+    page = min(max(page, 0), pages - 1)
+    lines = [l10n("wd_title")]
     if total is not None:
-        head.append(l10n("wd_balance", amount=money(total)))
-    head.append(l10n("wd_available", amount=money(withdrawable) if withdrawable is not None else "?"))
-    lines = [l10n("wd_methods_header")]
+        lines.append(l10n("wd_balance", amount=money(total)))
+    lines.append(l10n("wd_available", amount=money(withdrawable) if withdrawable is not None else "?"))
+    lines.append(SEPARATOR)
+    chunk = history[page * HISTORY_PER_PAGE:(page + 1) * HISTORY_PER_PAGE]
+    if chunk:
+        first = page * HISTORY_PER_PAGE + 1
+        lines.append(l10n("wd_history_header", first=first, last=first + len(chunk) - 1, total=len(history)))
+        for index, tx in enumerate(chunk):
+            if index:
+                lines.append(SEPARATOR)
+            lines.append(history_entry(l10n, tx, providers, tz))
+    else:
+        lines.append(l10n("wd_history_empty"))
+    text = "\n".join(lines)
+
+    rows = []
+    label = remembered_label(remembered, providers)
+    if label:
+        rows.append([_btn(l10n("wd_btn_repeat", label=label), "wd:repeat")])
+    rows.append([_btn(l10n("wd_btn_withdraw"), "wd:out"), _btn(l10n("wd_btn_topup"), "tp")])
+    if pages > 1:
+        arrows = []
+        if page > 0:
+            arrows.append(_btn("◀️", f"wd:p:{page - 1}"))
+        arrows.append(_btn(f"{page + 1}/{pages}", "noop"))
+        if page < pages - 1:
+            arrows.append(_btn("▶️", f"wd:p:{page + 1}"))
+        rows.append(arrows)
+    rows.append(nav_row(l10n))
+    return text, _kb(rows)
+
+
+def build_withdraw_screen(l10n, providers: dict, withdrawable):
+    """«💸 Вывод»: способы (комиссия · лимиты) и кнопки способов, которые бот умеет сам."""
+    lines = [l10n("wd_out_title"),
+             l10n("wd_available", amount=money(withdrawable) if withdrawable is not None else "?"),
+             SEPARATOR,
+             l10n("wd_methods_header")]
     for pid, p in providers.items():
         fee = f"{p.fee:g}%" if p.fee is not None else "?"
         min_fee = f", мин. {money(p.min_fee_amount)}" if p.min_fee_amount else ""
         limits = f"{money(p.min_out)} – {money(p.max_out)}" if p.min_out is not None and p.max_out else "—"
         mark = "" if pid in SUPPORTED else " · " + l10n("wd_site_only")
         lines.append(f"• <b>{html.escape(p.name or pid)}</b> — {fee}{min_fee} · {limits}{mark}")
-    # Последние выводы — сколько влезает в сообщение вместе со способами.
-    tail = "\n".join(lines)
-    used = len("\n".join(head)) + len(tail) + 2 * (len(SEPARATOR) + 2)
-    for tx in history or []:
-        entry = history_entry(l10n, tx, providers, tz)
-        if used + len(entry) + len(SEPARATOR) + 2 > MESSAGE_LIMIT:
-            break
-        head += [SEPARATOR, entry]
-        used += len(entry) + len(SEPARATOR) + 2
-    text = "\n".join(head) + "\n" + SEPARATOR + "\n" + tail
-    rows = [[_btn(l10n("wd_btn_topup"), "tp")]]
-    if remembered and remembered.get("provider") in providers:
-        rows.append([_btn(l10n("wd_btn_repeat", label=destination_label(
-            {**remembered, "account": providers[remembered["provider"]].saved_account
-             if remembered["provider"] == "SBP" else remembered.get("account")})), "wd:repeat")])
+    rows = []
     method_buttons = [_btn(l10n("wd_btn_method", name=providers[pid].name or pid), f"wd:m:{pid}")
                       for pid in SUPPORTED if pid in providers]
     for i in range(0, len(method_buttons), 2):
         rows.append(method_buttons[i:i + 2])
-    rows.append(nav_row(l10n))
-    return text, _kb(rows)
+    rows.append(nav_row(l10n, "wd"))
+    return "\n".join(lines), _kb(rows)
 
 
 def build_banks_screen(l10n, banks, page_title: str):
     rows = [[_btn(b.name, f"wd:b:{b.id}")] for b in banks]
     rows.append([_btn(l10n("wd_btn_bank_search"), "wd:bsearch")])
-    rows.append([_btn(l10n("btn_back"), "wd"), *nav_row(l10n)])
+    rows.append([_btn(l10n("btn_back"), "wd:out"), *nav_row(l10n)])
     return page_title, _kb(rows)
 
 
@@ -274,7 +329,7 @@ def build_amount_screen(l10n, data: dict, withdrawable) -> tuple[str, InlineKeyb
     rows = []
     if withdrawable and _amount_error(data, withdrawable, withdrawable) is None:
         rows.append([_btn(l10n("wd_btn_all", amount=money(withdrawable)), f"wd:all:{int(withdrawable)}")])
-    rows.append([_btn(l10n("wd_btn_cancel"), "wd")])
+    rows.append([_btn(l10n("wd_btn_cancel"), "wd:out")])
     return text, _kb(rows)
 
 
@@ -303,7 +358,7 @@ def build_confirm_screen(l10n, data: dict, amount: int, provider, usdt_rate=None
         fee_rule=html.escape(f"{getattr(provider, 'fee', 0):g}%" + (
             f", мин. {money(provider.min_fee_amount)}" if getattr(provider, "min_fee_amount", None) else "")),
     ) + extra
-    return text, _kb([[_btn(l10n("wd_btn_go"), "wd:go"), _btn(l10n("wd_btn_cancel"), "wd")]])
+    return text, _kb([[_btn(l10n("wd_btn_go"), "wd:go"), _btn(l10n("wd_btn_cancel"), "wd:out")]])
 
 
 # ----------------------------------------------------------------------
@@ -316,7 +371,7 @@ _with_error = with_error
 
 
 def _cancel_kb(l10n):
-    return _kb([[_btn(l10n("wd_btn_cancel"), "wd")]])
+    return _kb([[_btn(l10n("wd_btn_cancel"), "wd:out")]])
 
 
 # ----------------------------------------------------------------------
@@ -330,22 +385,37 @@ async def _require_online(fixer, query: CallbackQuery) -> bool:
     return False
 
 
-async def _show_main(query: CallbackQuery, fixer, state: FSMContext) -> None:
+#: Данные экрана «Баланс» для листания страниц без запросов: (когда, данные).
+_screen_cache: tuple[float, dict] | None = None
+
+
+async def _load_screen(fixer, fresh: bool) -> dict:
+    """Способы, баланс и выводы. `fresh=False` (листание) — из кэша, если он свежий."""
+    global _screen_cache
+    if not fresh and _screen_cache is not None and time.monotonic() - _screen_cache[0] < SCREEN_CACHE_TTL:
+        return _screen_cache[1]
+    providers = await _providers(fixer)
+    withdrawable = await _withdrawable(fixer)
+    data = {"providers": providers, "withdrawable": withdrawable,
+            "total": _balance_total(fixer), "history": await _history(fixer)}
+    _screen_cache = (time.monotonic(), data)
+    return data
+
+
+async def _show_main(query: CallbackQuery, fixer, state: FSMContext, page: int = 0, fresh: bool = True) -> None:
     l10n = fixer.l10n
     await state.clear()
     try:
-        providers = await _providers(fixer)
+        data = await _load_screen(fixer, fresh)
     except Exception as exc:
         logger.exception("[withdraw] Не удалось получить способы вывода")
         await safe_edit(query.message, l10n("wd_title") + "\n\n" + l10n("wd_failed", error=html.escape(str(exc)[:200])),
                         _kb([nav_row(l10n)]))
         return
-    withdrawable = await _withdrawable(fixer)
-    history = await _history(fixer)
     await state.update_data(providers_seen=True)
     await _remember_panel(state, query.message)
-    text, markup = build_main_screen(l10n, providers, withdrawable, load_remembered(),
-                                     history, seller_tz(fixer.settings), _balance_total(fixer))
+    text, markup = build_main_screen(l10n, data["providers"], data["withdrawable"], load_remembered(),
+                                     data["history"], seller_tz(fixer.settings), data["total"], page)
     await safe_edit(query.message, text, markup)
 
 
@@ -355,6 +425,40 @@ async def cb_main(query: CallbackQuery, fixer, state: FSMContext) -> None:
         return
     await _answer(query)
     await _show_main(query, fixer, state)
+
+
+@router.callback_query(F.data.startswith("wd:p:"))
+async def cb_history_page(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    if not await _require_online(fixer, query):
+        return
+    await _answer(query)
+    try:
+        page = int(query.data.split(":", 2)[2])
+    except ValueError:
+        page = 0
+    await _show_main(query, fixer, state, page=page, fresh=False)
+
+
+@router.callback_query(F.data == "wd:out")
+async def cb_withdraw(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    """«💸 Вывод»: способы с комиссиями и лимитами (свежие — как на странице вывода сайта)."""
+    if not await _require_online(fixer, query):
+        return
+    await _answer(query)
+    l10n = fixer.l10n
+    await state.clear()
+    try:
+        providers = await _providers(fixer)
+    except Exception as exc:
+        logger.exception("[withdraw] Не удалось получить способы вывода")
+        await safe_edit(query.message, l10n("wd_failed", error=html.escape(str(exc)[:200])),
+                        _kb([nav_row(l10n, "wd")]))
+        return
+    withdrawable = await _withdrawable(fixer)
+    await state.update_data(providers_seen=True)
+    await _remember_panel(state, query.message)
+    text, markup = build_withdraw_screen(l10n, providers, withdrawable)
+    await safe_edit(query.message, text, markup)
 
 
 async def _go_amount(target: Message, fixer, state: FSMContext, data: dict, edit: bool = True) -> None:
@@ -367,9 +471,9 @@ async def _go_amount(target: Message, fixer, state: FSMContext, data: dict, edit
     if provider is None:
         error = fixer.l10n("wd_err_provider_gone")
         if edit:
-            await safe_edit(target, error, _kb([[_btn(fixer.l10n("btn_back"), "wd")]]))
+            await safe_edit(target, error, _kb([[_btn(fixer.l10n("btn_back"), "wd:out")]]))
         else:
-            await _panel(target, state, error, _kb([[_btn(fixer.l10n("btn_back"), "wd")]]))
+            await _panel(target, state, error, _kb([[_btn(fixer.l10n("btn_back"), "wd:out")]]))
         return
     data = {**data, "min_out": provider.min_out, "max_out": provider.max_out}
     withdrawable = await _withdrawable(fixer)
@@ -402,7 +506,7 @@ async def cb_method(query: CallbackQuery, fixer, state: FSMContext) -> None:
         await state.update_data(order={"provider": "SBP", "account": phone})
         if not phone:
             await state.set_state(WithdrawStates.phone)
-            await safe_edit(query.message, l10n("wd_enter_phone"), _kb([[_btn(l10n("wd_btn_cancel"), "wd")]]))
+            await safe_edit(query.message, l10n("wd_enter_phone"), _kb([[_btn(l10n("wd_btn_cancel"), "wd:out")]]))
             return
         await _show_banks(query.message, fixer)
     elif pid == "BANK_CARD_RU":
@@ -412,19 +516,19 @@ async def cb_method(query: CallbackQuery, fixer, state: FSMContext) -> None:
         except Exception as exc:
             logger.exception("[withdraw] Не удалось получить привязанные карты")
             await safe_edit(query.message, l10n("wd_failed", error=html.escape(str(exc)[:200])),
-                            _kb([[_btn(l10n("btn_back"), "wd")]]))
+                            _kb([[_btn(l10n("btn_back"), "wd:out")]]))
             return
         if not cards:
-            await safe_edit(query.message, l10n("wd_no_cards"), _kb([[_btn(l10n("btn_back"), "wd")]]))
+            await safe_edit(query.message, l10n("wd_no_cards"), _kb([[_btn(l10n("btn_back"), "wd:out")]]))
             return
         rows = [[_btn(f"💳 {mask_card(c.card_first_six, c.card_last_four)}", f"wd:c:{c.id}")] for c in cards]
-        rows.append([_btn(l10n("btn_back"), "wd")])
+        rows.append([_btn(l10n("btn_back"), "wd:out")])
         await state.update_data(cards={c.id: mask_card(c.card_first_six, c.card_last_four) for c in cards})
         await safe_edit(query.message, l10n("wd_choose_card"), _kb(rows))
     elif pid == "USDT":
         await state.update_data(order={"provider": "USDT"})
         await state.set_state(WithdrawStates.usdt_address)
-        await safe_edit(query.message, l10n("wd_enter_usdt"), _kb([[_btn(l10n("wd_btn_cancel"), "wd")]]))
+        await safe_edit(query.message, l10n("wd_enter_usdt"), _kb([[_btn(l10n("wd_btn_cancel"), "wd:out")]]))
 
 
 async def _show_banks(message: Message, fixer, edit: bool = True, state: FSMContext | None = None) -> None:
@@ -433,7 +537,7 @@ async def _show_banks(message: Message, fixer, edit: bool = True, state: FSMCont
         banks = await asyncio.to_thread(fixer.account.get_sbp_banks)
     except Exception as exc:
         logger.exception("[withdraw] Не удалось получить список банков СБП")
-        text, markup = l10n("wd_failed", error=html.escape(str(exc)[:200])), _kb([[_btn(l10n("btn_back"), "wd")]])
+        text, markup = l10n("wd_failed", error=html.escape(str(exc)[:200])), _kb([[_btn(l10n("btn_back"), "wd:out")]])
     else:
         text, markup = build_banks_screen(l10n, banks[:TOP_BANKS], l10n("wd_choose_bank"))
     if edit:
@@ -460,7 +564,7 @@ async def cb_bank_search(query: CallbackQuery, fixer, state: FSMContext) -> None
     await _answer(query)
     await _remember_panel(state, query.message)
     await state.set_state(WithdrawStates.bank_search)
-    await safe_edit(query.message, fixer.l10n("wd_enter_bank"), _kb([[_btn(fixer.l10n("wd_btn_cancel"), "wd")]]))
+    await safe_edit(query.message, fixer.l10n("wd_enter_bank"), _kb([[_btn(fixer.l10n("wd_btn_cancel"), "wd:out")]]))
 
 
 @router.message(WithdrawStates.bank_search, F.text)
@@ -550,7 +654,7 @@ async def _to_confirm(target: Message, fixer, state: FSMContext, amount: int, ed
     data = (await state.get_data()).get("order") or {}
     if not data.get("provider"):
         expired = l10n("wd_err_expired")
-        back = _kb([[_btn(l10n("btn_back"), "wd")]])
+        back = _kb([[_btn(l10n("btn_back"), "wd:out")]])
         await (safe_edit(target, expired, back) if edit else _panel(target, state, expired, back))
         return
     withdrawable = await _withdrawable(fixer)
@@ -617,7 +721,7 @@ async def cb_go(query: CallbackQuery, fixer, state: FSMContext) -> None:
     except Exception as exc:
         logger.exception("[withdraw] Заявка на вывод не создана")
         await safe_edit(query.message, l10n("wd_failed", error=html.escape(str(exc)[:300])),
-                        _kb([[_btn(l10n("btn_back"), "wd")], nav_row(l10n)]))
+                        _kb([[_btn(l10n("btn_back"), "wd:out")], nav_row(l10n)]))
         return
     save_remembered(data)
     status = getattr(getattr(tx, "status", None), "name", None) or "?"

@@ -172,14 +172,18 @@ STRINGS = {
         'Выберите банк или найдите его по названию:'
     ),
     "wd_btn_bank_search": '🔍 Найти другой банк',
-    "wd_btn_repeat": '⚡ Как в прошлый раз: {label}',
+    "wd_btn_repeat": '⚡ Последний: {label}',
     "wd_site_only": '<i>только на сайте</i>',
-    "wd_methods_header": '<b>Вывод</b> — способы (комиссия · лимиты):',
+    "wd_methods_header": '<b>Способы</b> (комиссия · лимиты):',
     "wd_available": '📤 Доступно к выводу: <b>{amount}</b>',
     "wd_title": '💳 <b>Баланс</b>',
     "btn_withdraw": '💳 Баланс',
     "wd_balance": '💰 Баланс: <b>{amount}</b>',
     "wd_btn_topup": '➕ Пополнить',
+    "wd_btn_withdraw": '💸 Вывод',
+    "wd_out_title": '💸 <b>Вывод</b>',
+    "wd_history_header": '<b>Выводы</b> {first}–{last} из {total}:',
+    "wd_history_empty": 'Выводов пока не было.',
     "wd_btn_method": '💸 Вывод: {name}',
     # --- Пополнение баланса ---
     "tp_title": '➕ <b>Пополнение баланса</b>',
@@ -441,7 +445,7 @@ STRINGS = {
     "module_toggled_off": "Модуль «{module}» выключен.",
 
     # --- Глобальные переключатели ---
-    "gl_placeholder": "⏳ Скоро",
+    "gl_placeholder": "➖",
     "gl_title": "🎛 <b>Глобальные переключатели</b>\n\nНажмите на модуль, чтобы включить или выключить его:",
     "gl_btn_read_all": "📖 Прочитать все",
     "gl_btn_read_all_n": "📖 Прочитать все ({count})",
@@ -492,7 +496,6 @@ STRINGS = {
         'Статистика и сводка доступны в онлайн-режиме.'
     ),
     "st_failed": '⚠️ Не удалось загрузить историю продаж с Playerok: {error}',
-    "st_refunds_month": '↩️ Возвратов за 30 дней: <b>{refunds}</b>',
     "st_line_refunds": ' · ↩️ {refunds}',
     "st_line": '• {day}: <b>{count}</b> шт. · {gross} (на руки {net})',
     "st_empty": 'За последние 7 дней продаж не было.',

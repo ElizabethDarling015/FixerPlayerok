@@ -36,7 +36,7 @@ def build_stats_text(l10n, days: dict, today: datetime.date) -> str:
             line = l10n("st_line", day=day.strftime("%d.%m"), count=t.count,
                         gross=fmt_rub(t.gross), net=fmt_rub(t.net))
             if t.refunds:
-                line += l10n("st_line_refunds", refunds=t.refunds)
+                line += l10n("st_line_refunds", refunds=fmt_rub(t.refunds_gross))
             lines.append(line)
     else:
         lines.append(l10n("st_empty"))
@@ -44,10 +44,11 @@ def build_stats_text(l10n, days: dict, today: datetime.date) -> str:
     week = sum_totals(days, week_since)
     month = sum_totals(days, month_since)
     lines.append("")
-    lines.append(l10n("st_total_week", count=week.count, gross=fmt_rub(week.gross), net=fmt_rub(week.net)))
-    lines.append(l10n("st_total_month", count=month.count, gross=fmt_rub(month.gross), net=fmt_rub(month.net)))
-    if month.refunds:
-        lines.append(l10n("st_refunds_month", refunds=month.refunds))
+    for key, total in (("st_total_week", week), ("st_total_month", month)):
+        line = l10n(key, count=total.count, gross=fmt_rub(total.gross), net=fmt_rub(total.net))
+        if total.refunds:
+            line += l10n("st_line_refunds", refunds=fmt_rub(total.refunds_gross))
+        lines.append(line)
     return "\n".join(lines)
 
 

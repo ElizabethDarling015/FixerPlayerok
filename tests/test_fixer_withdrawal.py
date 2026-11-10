@@ -162,9 +162,16 @@ def test_full_sbp_flow_requires_confirmation(setup):
     q = FakeQuery("wd")
     run(wd.cb_main(q, fixer, state))
     text, markup = q.message.edits[-1]
+    assert "3 000 ₽" in text and "ЮMoney" not in text  # способы — на экране «💸 Вывод»
+    buttons = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert "wd:out" in buttons and "tp" in buttons and "wd:m:SBP" not in buttons
+
+    run(wd.cb_withdraw(FakeQuery("wd:out", q.message), fixer, state))
+    text, markup = q.message.edits[-1]
     assert "3 000 ₽" in text and "ЮMoney" in text and "только на сайте" in text
     buttons = [b.callback_data for row in markup.inline_keyboard for b in row]
     assert "wd:m:SBP" in buttons and "wd:m:YMONEY" not in buttons and "wd:m:LOCAL" not in buttons
+    assert buttons[-2:] == ["wd", "menu"]
 
     run(wd.cb_method(FakeQuery("wd:m:SBP", q.message), fixer, state))
     run(wd.cb_bank(FakeQuery("wd:b:100000000111", q.message), fixer, state))
@@ -219,6 +226,27 @@ def test_phone_error_shown_in_same_message(setup):
     msg = FakeMessage("123")
     run(wd.msg_phone(msg, fixer, state))
     assert msg.deleted and msg.sent == [] and panel.edits[-1][0].startswith("⚠️")
+
+
+def test_history_pages_turn_without_new_requests(setup):
+    fixer, state, calls = setup
+    asked = []
+
+    def get_transactions(count, cursor, flt):
+        asked.append(cursor)
+        txs = [SimpleNamespace(provider_id="SBP", provider=None, status=SimpleNamespace(name="CONFIRMED"),
+                               value=1000 + i, created_at=f"2026-10-{i + 1:02d}T06:58:00.000Z") for i in range(15)]
+        return SimpleNamespace(transactions=txs, page_info=SimpleNamespace(has_next_page=False, end_cursor=None))
+
+    fixer.account.get_transactions = get_transactions
+    q = FakeQuery("wd")
+    run(wd.cb_main(q, fixer, state))
+    assert len(asked) == 1 and "1–10 из 15" in q.message.edits[-1][0]
+    run(wd.cb_history_page(FakeQuery("wd:p:1", q.message), fixer, state))
+    assert len(asked) == 1  # листание — без запросов к Playerok
+    assert "11–15 из 15" in q.message.edits[-1][0]
+    run(wd.cb_main(FakeQuery("wd", q.message), fixer, state))
+    assert len(asked) == 2  # открытие «Баланса» — всегда свежие данные
 
 
 def test_offline_alert(setup):

@@ -27,7 +27,11 @@ def tx(day, value=2000, status="CONFIRMED"):
              created_at=f"2026-10-{day:02d}T06:58:00.000Z")
 
 
-def test_history_between_available_and_methods_without_blank_lines():
+def _cb(markup):
+    return [[b.callback_data for b in row] for row in markup.inline_keyboard]
+
+
+def test_balance_screen_history_without_blank_lines_and_no_methods():
     from zoneinfo import ZoneInfo
     l10n = make_fixer().l10n
     text, markup = wd.build_main_screen(l10n, PROVIDERS, 4520, None, [tx(21, status="PENDING"), tx(19, 3100)],
@@ -35,33 +39,61 @@ def test_history_between_available_and_methods_without_blank_lines():
     lines = text.splitlines()
     assert "" not in lines
     sep = wd.SEPARATOR
-    assert lines[0] == "💳 <b>Баланс</b>" and lines[1] == "💰 Баланс: <b>5 000 ₽</b>"
-    lines = lines[1:]
-    assert markup.inline_keyboard[0][0].callback_data == "tp"  # «➕ Пополнить» — первым рядом
-    assert lines[:9] == [
+    assert lines == [
+        "💳 <b>Баланс</b>",
         "💰 Баланс: <b>5 000 ₽</b>",
         "📤 Доступно к выводу: <b>4 520 ₽</b>",
         sep,
+        "<b>Выводы</b> 1–2 из 2:",
         "💸 <b>-2 000 ₽</b> · СБП",
         "🕒 21.10.2026, 11:58 · ⏳ В очереди",
         sep,
         "💸 <b>-3 100 ₽</b> · СБП",
         "🕒 19.10.2026, 11:58 · ✅ Проведена",
-        sep,
     ]
-    assert lines[9].startswith("<b>Вывод</b> — способы")
+    assert "Способы" not in text  # способы с комиссиями — на экране «💸 Вывод»
+    # Без запомненного способа: «Вывод | Пополнить» первым рядом, затем «Главное меню».
+    assert _cb(markup) == [["wd:out", "tp"], ["menu"]]
 
 
-def test_history_cut_to_message_limit_and_methods_kept():
+def test_balance_buttons_last_method_and_pages():
     l10n = make_fixer().l10n
-    text, _ = wd.build_main_screen(l10n, PROVIDERS, 100, None, [tx(1)] * 500)
-    assert len(text) <= wd.MESSAGE_LIMIT
-    assert text.count("💸") > 30 and "<b>СБП</b>" in text
+    providers = {"SBP": N(id="SBP", name="СБП", fee=6, min_fee_amount=60, min_out=500, max_out=79000,
+                          saved_account="+79191234522")}
+    remembered = {"provider": "SBP", "bank_id": "1", "bank_name": "Сбербанк"}
+    history = [tx(i % 28 + 1) for i in range(25)]  # 25 выводов → 3 страницы
+    text, markup = wd.build_main_screen(l10n, providers, 100, remembered, history)
+    assert markup.inline_keyboard[0][0].text.startswith("⚡ Последний: СБП · Сбербанк")
+    assert _cb(markup) == [["wd:repeat"], ["wd:out", "tp"], ["noop", "wd:p:1"], ["menu"]]
+    assert text.count("💸") == 10 and "1–10 из 25" in text
+
+    text, markup = wd.build_main_screen(l10n, providers, 100, remembered, history, page=1)
+    assert _cb(markup)[2] == ["wd:p:0", "noop", "wd:p:2"] and markup.inline_keyboard[2][1].text == "2/3"
+    text, markup = wd.build_main_screen(l10n, providers, 100, remembered, history, page=2)
+    assert _cb(markup)[2] == ["wd:p:1", "noop"] and text.count("💸") == 5 and "21–25 из 25" in text
 
 
-def test_no_history_still_has_separator_before_methods():
-    text, _ = wd.build_main_screen(make_fixer().l10n, PROVIDERS, 100, None, [])
-    assert text.splitlines()[2] == wd.SEPARATOR and "" not in text.splitlines()
+def test_all_statuses_are_shown():
+    l10n = make_fixer().l10n
+    history = [tx(3, status="FAILED"), tx(2, status="PROCESSING"), tx(1)]
+    text, _ = wd.build_main_screen(l10n, PROVIDERS, 100, None, history)
+    assert "❌ Не прошла" in text and "🔄 В обработке" in text and "✅ Проведена" in text
+
+
+def test_no_history():
+    text, markup = wd.build_main_screen(make_fixer().l10n, PROVIDERS, 100, None, [])
+    lines = text.splitlines()
+    assert lines[-2] == wd.SEPARATOR and lines[-1] == "Выводов пока не было." and "" not in lines
+    assert _cb(markup) == [["wd:out", "tp"], ["menu"]]
+
+
+def test_withdraw_screen_has_methods_and_back():
+    text, markup = wd.build_withdraw_screen(make_fixer().l10n, PROVIDERS, 4520)
+    lines = text.splitlines()
+    assert lines[:4] == ["💸 <b>Вывод</b>", "📤 Доступно к выводу: <b>4 520 ₽</b>", wd.SEPARATOR,
+                         "<b>Способы</b> (комиссия · лимиты):"]
+    assert "<b>СБП</b> — 6%" in text and "" not in lines
+    assert _cb(markup) == [["wd:m:SBP"], ["wd", "menu"]]
 
 
 def test_history_request_failure_is_not_fatal():
@@ -74,18 +106,21 @@ def test_history_request_failure_is_not_fatal():
     assert asyncio.run(wd._history(fixer)) == []
 
 
-def test_history_requests_withdrawals_newest_first():
+def test_history_loads_all_pages_newest_first():
     fixer = make_fixer()
     asked = []
+    pages = {None: N(transactions=[tx(10), tx(20)], page_info=N(has_next_page=True, end_cursor="c2")),
+             "c2": N(transactions=[tx(5)], page_info=N(has_next_page=False, end_cursor=None))}
 
     def get_transactions(count, cursor, flt):
         asked.append((count, cursor, flt))
-        return N(transactions=[tx(10), tx(20)])
+        return pages[cursor]
 
     fixer.account.get_transactions = get_transactions
     got = asyncio.run(wd._history(fixer))
-    assert asked == [(wd.HISTORY_FETCH, None, {"operation": ["WITHDRAW"]})]
-    assert [t.created_at[:10] for t in got] == ["2026-10-20", "2026-10-10"]
+    assert asked == [(wd.HISTORY_FETCH, None, {"operation": ["WITHDRAW"]}),
+                     (wd.HISTORY_FETCH, "c2", {"operation": ["WITHDRAW"]})]
+    assert [t.created_at[:10] for t in got] == ["2026-10-20", "2026-10-10", "2026-10-05"]
 
 
 # ----------------------------------------------------------------------

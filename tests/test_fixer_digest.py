@@ -96,9 +96,32 @@ def test_stats_text():
     module, fixer = make_module()
     days, today = asyncio.run(module.get_days(30))
     text = build_stats_text(fixer.l10n, days, today)
-    assert today.strftime("%d.%m") in text and "↩️ 1" in text
-    assert "За 7 дней: <b>3</b> шт." in text
-    assert "Возвратов за 30 дней: <b>1</b>" in text
+    # ↩️ — сумма возвратов (цена лота 297 + 33), а не их количество; в продажи и «на руки» не входит.
+    day_line = next(line for line in text.splitlines() if line.startswith(f"• {today.strftime('%d.%m')}:"))
+    assert day_line.endswith("· ↩️ 330 ₽")
+    week = next(line for line in text.splitlines() if line.startswith("За 7 дней:"))
+    month = next(line for line in text.splitlines() if line.startswith("За 30 дней:"))
+    assert week.startswith("За 7 дней: <b>3</b> шт.") and week.endswith("· ↩️ 330 ₽")
+    assert month.endswith("· ↩️ 330 ₽")
+    assert "Возвратов за 30 дней" not in text
+
+
+def test_refund_sum_is_not_in_sales_or_net():
+    """Как на Playerok 05.11 (HAR): 3 продажи и 1 возврат той же транзакцией SELL → ROLLED_BACK."""
+    from fixer.sales_stats import Sale, totals_by_day
+    day = datetime.date(2026, 11, 5)
+    sales = [Sale(day, 1099, 989.1, False, False), Sale(day, 299, 239.2, False, False),
+             Sale(day, 299, 269.1, True, False), Sale(day, 299, 239.2, False, True)]
+    t = totals_by_day(sales)[day]
+    assert (t.count, t.gross, round(t.net, 2), t.refunds, t.refunds_gross) == (3, 1697, 1467.5, 1, 299)
+
+
+def test_no_refunds_no_mark():
+    from fixer.sales_stats import DayTotals
+    fixer = make_fixer()
+    today = datetime.date(2026, 11, 10)
+    text = build_stats_text(fixer.l10n, {today: DayTotals(count=1, gross=299, net=269.1)}, today)
+    assert "↩️" not in text
 
 
 def test_timezone_affects_now():

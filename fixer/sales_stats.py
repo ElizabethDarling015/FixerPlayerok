@@ -45,6 +45,8 @@ class DayTotals:
     gross: float = 0.0
     net: float = 0.0
     refunds: int = 0
+    refunds_gross: float = 0.0
+    """На какую сумму вернули деньги покупателям (цена лотов, как в «Выручке»)."""
 
 
 def seller_tz(settings) -> datetime.tzinfo | None:
@@ -110,7 +112,10 @@ def totals_by_day(sales: list[Sale]) -> dict[datetime.date, DayTotals]:
     for sale in sales:
         t = days.setdefault(sale.day, DayTotals())
         if sale.refunded:
+            # Возврат на Playerok — та же транзакция SELL в статусе ROLLED_BACK (отдельной
+            # записи о возврате нет, сверено по HAR 10.11): в продажи и «на руки» она не входит.
             t.refunds += 1
+            t.refunds_gross += sale.gross
             continue
         t.count += 1
         t.gross += sale.gross
@@ -126,6 +131,7 @@ def sum_totals(days: dict[datetime.date, DayTotals], since: datetime.date) -> Da
             total.gross += t.gross
             total.net += t.net
             total.refunds += t.refunds
+            total.refunds_gross += t.refunds_gross
     return total
 
 
