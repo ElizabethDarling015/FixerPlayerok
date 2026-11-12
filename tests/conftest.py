@@ -90,3 +90,13 @@ def _isolated_reaction_storage(tmp_path, monkeypatch):
     monkeypatch.setattr(showcase, "EXPIRED_SEEN_FILE", str(tmp_path / "expired_seen.json"))
     monkeypatch.setattr(last_deals, "DATES_FILE", str(tmp_path / "deal_dates.json"))
     monkeypatch.setattr(reactions, "DEAL_REACTIONS_FILE", str(tmp_path / "deal_reactions.json"))
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_for_fresh_deal(monkeypatch):
+    """Повторы запроса свежей сделки в уведомлениях — без настоящих пауз (число попыток то же)."""
+    from fixer.tg.notifications import Notifier
+    monkeypatch.setattr(Notifier, "FULL_DEAL_RETRY_DELAYS", (0, 0, 0, 0))

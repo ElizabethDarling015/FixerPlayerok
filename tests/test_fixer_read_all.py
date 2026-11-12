@@ -51,6 +51,7 @@ class _Account:
         if chat_id in self.fail:
             raise RuntimeError("boom")
         self.marked.append(chat_id)
+        self.profile.unread_chats_counter = max(0, self.profile.unread_chats_counter - 1)  # как Account
 
 
 class _Message:
@@ -248,3 +249,41 @@ async def test_digest_time_saved_in_same_message(monkeypatch):
     with pytest.raises(SkipHandler):
         await digest_time.on_digest_time(_Msg("ответ", bot, reply=object()), state, fixer)
     assert state.cleared and saved == ["20:30"]
+
+
+# ----------------------------------------------------------------------
+# Счётчик «Новые сообщения» в меню — сразу после «Прочитано»
+# ----------------------------------------------------------------------
+
+def _account(unread_total, counters):
+    from unittest.mock import MagicMock
+    from playerokapi.account import Account
+    account = Account.__new__(Account)
+    account.profile = SimpleNamespace(unread_chats_counter=unread_total)
+    account._unread_counters = dict(counters)
+    account._query = MagicMock(side_effect=lambda name, variables: {
+        "markChatAsRead": {"id": variables["input"]["chatId"], "unreadMessagesCounter": 0}})
+    return account
+
+
+def test_mark_read_decrements_menu_counter_at_once():
+    account = _account(2, {"a": 1, "b": 0})
+    account.mark_chat_as_read("a")
+    assert account.profile.unread_chats_counter == 1  # без ожидания опроса профиля
+    account.mark_chat_as_read("b")  # чат и так был прочитан — счётчик не трогаем
+    assert account.profile.unread_chats_counter == 1
+    account.mark_chat_as_read("unknown")  # счётчик чата неизвестен — считаем, что был непрочитан
+    assert account.profile.unread_chats_counter == 0
+    account.mark_chat_as_read("c")  # ниже нуля не уходит
+    assert account.profile.unread_chats_counter == 0
+
+
+def test_main_menu_shows_zero_after_read():
+    from fixer.tg.handlers.menu import build_main_menu
+    fixer = make_fixer()
+    account = _account(1, {"a": 3})
+    fixer.account.profile.unread_chats_counter = 1
+    account.profile = fixer.account.profile
+    account.mark_chat_as_read("a")
+    text, _ = build_main_menu(fixer)
+    assert "Новые сообщения: <b>0</b>" in text

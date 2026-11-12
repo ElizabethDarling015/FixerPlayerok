@@ -707,11 +707,15 @@ class Notifier:
         self._my_items_cache.set("page", page)
         return page
 
+    #: Паузы (сек.) между повторами запроса свежей сделки (см. `_full_deal`).
+    FULL_DEAL_RETRY_DELAYS = (1, 2, 3, 4)
+
     async def _full_deal(self, deal):
         """Полная сделка (с чатом и разделом) — один запрос на сделку благодаря кэшу.
 
-        Сразу после оплаты Playerok иногда отдаёт сделку без чата/раздела — тогда одна
-        повторная попытка через секунду, а неполный ответ в кэше не задерживается."""
+        Сразу после оплаты Playerok несколько секунд отвечает на сделку 404 или отдаёт её без
+        чата/раздела (в логе Runner: «получена с чатом с попытки 3» — через ~5 с). Поэтому
+        повторы с паузами `FULL_DEAL_RETRY_DELAYS` (до ~10 с); неполный ответ в кэше не задерживается."""
         deal_id = getattr(deal, "id", None)
         if self.fixer.account is None or not deal_id:
             return None
@@ -719,18 +723,24 @@ class Notifier:
         if cached is not None:
             return cached
         full = None
-        for attempt in range(2):
+        delays = self.FULL_DEAL_RETRY_DELAYS
+        for attempt in range(len(delays) + 1):
             try:
                 full = await self._get_deal(deal_id)
             except Exception as exc:
-                logger.warning("[deal] get_deal({}) упал (попытка {}): {}", deal_id, attempt + 1, exc)
+                logger.info("[deal] Сделка {} пока недоступна (попытка {}): {}", deal_id, attempt + 1, exc)
                 full = None
             chat_id = getattr(getattr(full, "chat", None), "id", None)
-            if full is not None and chat_id and _get_section_from_deal(full) != "Не определено":
+            # Без раздела, но с чатом — достаточно одного повтора: раздел бывает и пустым,
+            # а ждать до ~10 с ради него не стоит. Ждём долго только чат (🆔 и ответ reply'ем).
+            has_section = _get_section_from_deal(full) != "Не определено" if full is not None else False
+            if full is not None and chat_id and (has_section or attempt >= 1):
+                if attempt:
+                    logger.info("[deal] Сделка {} получена с чатом с попытки {}", deal_id, attempt + 1)
                 return full
             self._deal_cache.invalidate(deal_id)
-            if attempt == 0:
-                await asyncio.sleep(1)
+            if attempt < len(delays):
+                await asyncio.sleep(delays[attempt])
         # Неполную сделку тоже запоминаем — иначе раздел и чат для одного уведомления
         # запрашивались бы по кругу.
         self._deal_cache.set(deal_id, full)

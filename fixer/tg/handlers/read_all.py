@@ -187,7 +187,7 @@ async def cb_read_all_go(query: CallbackQuery, fixer) -> None:
         ok, failed = await _mark_all(query, fixer, items)
     finally:
         _running = False
-    _set_profile_counter(fixer.account, unread_chats_count(fixer) - ok)
+    # Счётчик профиля уменьшает сам `mark_chat_as_read` — на каждый прочитанный чат.
     if failed:
         text = l10n("ra_done_partial", ok=ok, total=len(items), failed=failed)
     else:

@@ -389,7 +389,30 @@ async def test_incomplete_deal_is_not_requested_in_a_loop():
     deal.chat = None
     await notifier._resolve_section_via_deal_api(deal)
     await notifier._resolve_deal_chat_id(deal)
-    assert len(calls) == 2  # первая попытка + одна повторная, дальше — из кэша
+    # Первая попытка + повторы, дальше — из кэша (новых запросов нет).
+    assert len(calls) == 1 + len(Notifier.FULL_DEAL_RETRY_DELAYS)
+
+
+async def test_new_deal_waits_for_chat_while_playerok_says_404():
+    """Как 12.11 в 03:03: сделка дважды 404, на третьей попытке — с чатом → 🆔 чата в уведомлении."""
+    notifier, fixer, bot = make_notifier()
+    full = SimpleNamespace(chat=SimpleNamespace(id="chat-77"),
+                           item=SimpleNamespace(game=SimpleNamespace(name="JetBrains"),
+                                                category=SimpleNamespace(name="Подписки")))
+    answers = [RuntimeError("404"), RuntimeError("404"), full]
+
+    def get_deal(deal_id):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    fixer.account.get_deal = get_deal
+    deal = paid_deal()
+    deal.chat = None
+    await notifier.on_event(NewDealEvent(None, deal))
+    (_, text), = bot.sent
+    assert "chat-77" in text and "<code>—</code>" not in text
 
 
 async def test_payout_taken_from_withdraw_transactions():

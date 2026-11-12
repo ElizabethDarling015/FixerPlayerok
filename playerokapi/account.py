@@ -532,10 +532,24 @@ class Account:
         :param chat_id: ID чата.
         :return: Обновлённый чат.
         """
+        was_unread = self._unread_counters.get(chat_id)
         data = self._query("markChatAsRead", {"input": {"chatId": chat_id}})
         chat = parser.chat(data.get("markChatAsRead"))
         self._note_chat(chat)
+        if was_unread is None or was_unread > 0:
+            self._unread_chat_read()
         return chat
+
+    def _unread_chat_read(self) -> None:
+        """Чат прочитан: счётчик непрочитанных чатов профиля (меню бота) — сразу на 1 меньше.
+
+        Иначе «Новые сообщения» в меню держали бы старое число до следующего опроса профиля.
+        Если чат на самом деле был уже прочитан (счётчик чата неизвестен), следующий опрос
+        профиля вернёт точное число с Playerok."""
+        profile = self.profile
+        counter = getattr(profile, "unread_chats_counter", None) if profile is not None else None
+        if isinstance(counter, int) and counter > 0:
+            profile.unread_chats_counter = counter - 1
 
     def mark_chat_as_read_if_needed(self, chat_id: str) -> bool:
         """
