@@ -415,7 +415,7 @@ STRINGS = {
     "up_offline": '⚠️ Playerok is not connected. The item list works in online mode.',
     "menu_section_stats": "📈 Statistics",
     "menu_section_autodelivery": "📦 Auto-delivery",
-    "menu_section_autoresponse": "💬 Quick replies",
+    "menu_section_autoresponse": "⌨️ Quick replies",
     "menu_section_blacklist": "🚫 Blacklist",
     "menu_section_notifications": "🔔 Notifications",
     "menu_section_plugins": "🧩 Modules",
@@ -637,7 +637,7 @@ STRINGS = {
     "adn_marked": "✅ Marked: the buyer got the item.",
 
     # --- Quick replies ---
-    "ar_title": "💬 <b>Quick replies</b>\n\nTemplates for buyers: type <code>!!command</code> in a chat and the response text is sent.\n\nCommands:",
+    "ar_title": "⌨️ <b>Quick replies</b>\n\nTemplates for buyers: type <code>!!command</code> in a chat and the response text is sent.\n\nCommands:",
     "ar_no_commands": "No commands yet.",
     "ar_btn_add": "➕ Add command",
     "ar_command_view": "Command: <code>{command}</code>\n\nResponse:\n{response}",
@@ -1013,7 +1013,7 @@ STRINGS = {
     "bk_contents": (
         'The archive contains:\n'
         '• 🎛 Global toggles and all bot settings\n'
-        '• 💬 Quick replies\n'
+        '• ⌨️ Quick replies\n'
         '• 📦 Auto-delivery: items and stock (the goods themselves)\n'
         '• 🔔 Notification settings\n'
         '• 🔑 Playerok account: cookies, user-agent, account proxy\n'
