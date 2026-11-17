@@ -6,6 +6,11 @@
 #
 #   ./fixer.sh              первый запуск: установка + настройка + запуск бота
 #   ./fixer.sh --setup      заново пройти настройку (перезапишет configs/main.toml)
+#   ./fixer.sh --restore fixer-backup_….zip
+#                              первый запуск из бэкапа: установка + настройки из архива
+#                              (мастер настройки пропускается) + запуск бота. Просроченный
+#                              token Playerok из бэкапа — спросит только свежие cookies.
+#                              Если бот уже настроен — спросит, заменить ли (--yes — без вопроса)
 #   ./fixer.sh --check      проверить токен и авторизацию на Playerok (бота не запускает)
 #   ./fixer.sh --update     обновить код с GitHub и зависимости (бота не запускает;
 #                              если работает сервис FixerPlayerok — остановит его
@@ -38,6 +43,8 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 
 set -euo pipefail
+#: Откуда запустили скрипт — относительный путь к бэкапу (--restore) считается от неё.
+ORIG_PWD="$PWD"
 cd "$(dirname "$0")"
 
 #: Имя systemd-сервиса (файл /etc/systemd/system/FixerPlayerok.service).
@@ -194,6 +201,7 @@ usage() {
 }
 
 MODE="run"; FORCE_SETUP=0; OFFLINE_MODE=0; PROXY_FLAG=""; ADD_PROXY_ARG=""
+RESTORE_FILE=""; RESTORE_NEXT=0; RESTORE_YES=0
 set_mode() {
     if [ "$MODE" != "run" ] && [ "$MODE" != "$1" ]; then
         die "Флаги $2 и режим «$MODE» несовместимы — укажите что-то одно."
@@ -201,8 +209,14 @@ set_mode() {
     MODE="$1"
 }
 for arg in "$@"; do
+    if [ "$RESTORE_NEXT" = "1" ]; then
+        RESTORE_FILE="$arg"; RESTORE_NEXT=0; continue
+    fi
     case "$arg" in
         --help|-h)  usage ;;
+        --restore)  RESTORE_NEXT=1 ;;
+        --restore=*) RESTORE_FILE="${arg#--restore=}" ;;
+        --yes|-y)   RESTORE_YES=1 ;;
         --setup)    FORCE_SETUP=1 ;;
         --check)    set_mode check "$arg" ;;
         --update)   set_mode update "$arg" ;;
@@ -217,6 +231,17 @@ for arg in "$@"; do
         *)          die "Неизвестный аргумент: $arg (см. ./fixer.sh --help)" ;;
     esac
 done
+[ "$RESTORE_NEXT" = "1" ] && die "После --restore укажите путь к архиву: ./fixer.sh --restore fixer-backup_….zip"
+if [ -n "$RESTORE_FILE" ]; then
+    case "$MODE" in run|install-service) ;; *) die "--restore нельзя сочетать с режимом «$MODE»." ;; esac
+    [ "$FORCE_SETUP" = "1" ] && die "--restore и --setup несовместимы: настройки берутся из бэкапа."
+    case "$RESTORE_FILE" in
+        "~/"*) RESTORE_FILE="$HOME/${RESTORE_FILE#\~/}" ;;
+        /*) ;;
+        *) RESTORE_FILE="$ORIG_PWD/$RESTORE_FILE" ;;
+    esac
+    [ -f "$RESTORE_FILE" ] || die "Файл бэкапа не найден: $RESTORE_FILE"
+fi
 
 # Как в FunPayCardinal: чистый экран → логотип → ссылки.
 [ -t 1 ] && clear
@@ -639,7 +664,9 @@ ok "Python найден: ${BOLD}$($PYTHON --version)${NC}"
 # Шаг 2/4 — Настройка (первый запуск или --setup)
 # ----------------------------------------------------------------------
 step "Первичная настройка… (2/4)"
-if [ "$FORCE_SETUP" = "1" ] || [ ! -f "configs/main.toml" ]; then
+if [ -n "$RESTORE_FILE" ]; then
+    ok "Настройки возьму из бэкапа ${BOLD}$(basename "$RESTORE_FILE")${NC} — мастер пропускаю."
+elif [ "$FORCE_SETUP" = "1" ] || [ ! -f "configs/main.toml" ]; then
     setup_config
 else
     ok "Конфиги уже есть: ${BOLD}configs/main.toml${NC} ${GREY}(перенастроить: ./fixer.sh --setup)${NC}"
@@ -771,6 +798,17 @@ fi
 if [ -n "$ADD_PROXY_ARG" ]; then
     step "Добавляю прокси…"
     exec "$VENV_PY" -m fixer "$ADD_PROXY_ARG"
+fi
+
+# ----------------------------------------------------------------------
+# --restore: настройки из бэкапа (тем же кодом, что «📥 Импорт» в Telegram)
+# ----------------------------------------------------------------------
+if [ -n "$RESTORE_FILE" ]; then
+    step "Восстанавливаю настройки из бэкапа…"
+    restore_args=("$RESTORE_FILE")
+    [ "$RESTORE_YES" = "1" ] && restore_args+=("--yes")
+    "$VENV_PY" -m fixer.restore "${restore_args[@]}" \
+        || die "Бэкап не применён (см. выше). Ничего не запущено."
 fi
 
 # Проверяем конфиг тем же валидатором, что использует бот (русские ошибки pydantic).
