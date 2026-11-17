@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -21,10 +22,12 @@ router = Router(name="menu")
 
 #: Порядок модулей в подменю переключателей (имена совпадают с полями `ModulesSettings`).
 #: Порядок кнопок в «Глобальных переключателях» (по две в ряд; «night» — своим рядом с «✏️ Текст»).
-MODULE_NAMES = ("autoraise", "autodelivery", "digest", "night")
-#: Где в «Глобальных переключателях» стоят заглушки «➖» (на месте удалённого тумблера
-#: «Вечный онлайн»): после этих модулей — чтобы ряды остались парами.
-PLACEHOLDERS_AFTER = ("autoraise",)
+MODULE_NAMES = ("autoraise", "online", "autodelivery", "digest", "night")
+#: Где в «Глобальных переключателях» стоят заглушки «➖»: после этих модулей — чтобы ряды
+#: остались парами.
+PLACEHOLDERS_AFTER: tuple[str, ...] = ()
+#: Баланс старше этого (секунды) без «вечного онлайна» показывается с возрастом.
+BALANCE_STALE_AFTER = 120
 #: Кнопки рядом с тумблером модуля: «📖 Прочитать все (N)» и «🕒 ЧЧ:ММ» (время сводки).
 COMPANIONS_AFTER = {"autodelivery": "read_all", "digest": "digest_time"}
 
@@ -92,6 +95,9 @@ def build_main_menu(fixer) -> tuple[str, object]:
     account = fixer.account
     profile = getattr(account, "profile", None)
     balance = profile.balance.format_balance(detailed=True) if profile is not None and profile.balance is not None else "?"
+    age = balance_age_text(fixer)
+    if age and balance != "?":
+        balance = l10n("menu_balance_aged", balance=balance, age=age)
 
     # --- Считаем непрочитанные сообщения ---
     unread_count = 0
@@ -135,8 +141,31 @@ def build_main_menu(fixer) -> tuple[str, object]:
     builder.adjust(2, 2, 2, 2, 2)
     return text, builder.as_markup()
 
+def balance_age_text(fixer) -> str | None:
+    """«15 мин назад» — если «вечный онлайн» выключен и баланс давно не обновлялся, иначе None.
+
+    Без «вечного онлайна» бот не запрашивает баланс в фоне (запрос ставит статус «в сети»):
+    баланс обновляется при старте и в разделах «💳 Баланс», «💸 Вывод», «Пополнение»."""
+    if getattr(fixer.settings.modules, "online", True):
+        return None
+    updated = getattr(getattr(fixer, "account", None), "balance_updated_at", None)
+    if not isinstance(updated, (int, float)):
+        return None
+    seconds = time.time() - updated
+    if seconds < BALANCE_STALE_AFTER:
+        return None
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return fixer.l10n("age_minutes", n=minutes)
+    hours = minutes // 60
+    if hours < 48:
+        return fixer.l10n("age_hours", n=hours)
+    return fixer.l10n("age_days", n=hours // 24)
+
+
 def unread_chats_count(fixer) -> int:
-    """Сколько чатов с непрочитанным — счётчик профиля Playerok (обновляется при каждом опросе)."""
+    """Сколько чатов с непрочитанным — счётчик профиля Playerok (обновляется каждый цикл опроса:
+    запросом профиля или, без «вечного онлайна», по снимку чатов из WebSocket)."""
     account = getattr(fixer, "account", None)
     profile = getattr(account, "profile", None) if account is not None else None
     count = getattr(profile, "unread_chats_counter", None) if profile is not None else None

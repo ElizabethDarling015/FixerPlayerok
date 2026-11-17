@@ -195,6 +195,7 @@ def test_started_text_lists_toggles_in_russian():
     fixer.settings.modules.autodelivery = False
     fixer.settings.modules.digest = True
     fixer.settings.modules.night = True
+    fixer.settings.modules.online = False
     sent = []
 
     class Bot:

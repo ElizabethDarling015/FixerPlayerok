@@ -113,6 +113,10 @@ class Account:
         self.last_response_at: float | None = None
         #: Время последней сетевой ошибки (таймаут, обрыв): ответа от сервера не было вовсе.
         self.last_network_error_at: float | None = None
+        #: Время (time.time()) последнего обновления баланса — запросами `viewer`/`viewerBalance`.
+        #: Оба запроса ставят аккаунту статус «в сети», поэтому без «вечного онлайна» баланс
+        #: обновляется редко, и интерфейс показывает его возраст.
+        self.balance_updated_at: float | None = None
 
     # ------------------------------------------------------------------
     # Низкоуровневая отправка запросов
@@ -369,7 +373,9 @@ class Account:
             new_profile.balance.withdrawable = previous_balance.withdrawable
             new_profile.balance.pending_income = previous_balance.pending_income
         self.profile = new_profile
-        
+        if new_profile is not None and new_profile.balance is not None:
+            self.balance_updated_at = time.time()
+
         self.id = raw_user.get("id")
         self.username = self.profile.username if self.profile else raw_user.get("username")
         if self._runner is not None:
@@ -397,6 +403,7 @@ class Account:
         balance = parser.account_balance(data.get("viewerBalance") or (data.get("viewer") or {}).get("balance"))
         if balance and self.profile:
             self.profile.balance = balance
+            self.balance_updated_at = time.time()
         return balance
 
     def get_user(self, id: str | None = None, username: str | None = None) -> types.UserProfile | None:

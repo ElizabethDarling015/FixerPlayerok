@@ -148,6 +148,12 @@ class Runner:
         #: Отзывы опрашиваются реже сделок: раз в `reviews_interval` секунд (первый раз — сразу).
         self.reviews_interval = REVIEWS_INTERVAL
         self._reviews_polled_at: float | None = None
+        #: Запрашивать ли профиль (`viewer`) каждый цикл опроса: `True`/`False` или функция без
+        #: аргументов (Fixer передаёт тумблер «Вечный онлайн»). Запрос профиля — единственное в
+        #: цикле, что ставит аккаунту статус «в сети» (сделки, чаты и WebSocket — нет, проверено
+        #: tools/online_probe.py 16–17.11). Без него счётчик непрочитанных чатов считается по
+        #: снимку чатов из WebSocket (`_sync_unread_counter`).
+        self.poll_profile = True
         self.deals_full_interval = DEALS_FULL_INTERVAL
         self._deals_full_at: float | None = None
         # In-memory дедуп `ItemPaidEvent` по deal_id (плюс SQLite-журнал, если настроен).
@@ -545,14 +551,32 @@ class Runner:
                     return
             self._stop_event.wait(delay)
 
-    def _poll_once(self) -> None:
+    def _should_poll_profile(self) -> bool:
+        flag = self.poll_profile
         try:
-            self.account.get()
-        except Exception as exc:
-            # Ошибка обновления профиля не должна блокировать опрос сделок/отзывов.
-            if not self._ignore_exceptions:
-                raise
-            logger.warning("Не удалось обновить профиль аккаунта при поллинге: %s", exc)
+            return bool(flag() if callable(flag) else flag)
+        except Exception:
+            return True
+
+    def _sync_unread_counter(self) -> None:
+        """Счётчик непрочитанных чатов профиля — по снимку чатов (без запроса `viewer`)."""
+        profile = getattr(self.account, "profile", None)
+        if profile is None or not hasattr(profile, "unread_chats_counter"):
+            return
+        counters = list(self._known_chats.values())
+        profile.unread_chats_counter = sum(1 for count in counters if count and count > 0)
+
+    def _poll_once(self) -> None:
+        if self._should_poll_profile():
+            try:
+                self.account.get()
+            except Exception as exc:
+                # Ошибка обновления профиля не должна блокировать опрос сделок/отзывов.
+                if not self._ignore_exceptions:
+                    raise
+                logger.warning("Не удалось обновить профиль аккаунта при поллинге: %s", exc)
+        else:
+            self._sync_unread_counter()
         self._poll_deals()
         now = time.monotonic()
         if self._reviews_polled_at is None or now - self._reviews_polled_at >= self.reviews_interval:

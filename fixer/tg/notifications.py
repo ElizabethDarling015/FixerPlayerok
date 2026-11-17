@@ -803,7 +803,8 @@ class Notifier:
 
         balance = None
         account = self.fixer.account
-        if account and account.profile and account.profile.balance:
+        from .handlers.menu import balance_age_text  # без «вечного онлайна» баланс может устареть
+        if account and account.profile and account.profile.balance and not balance_age_text(self.fixer):
             bal = account.profile.balance
             balance = bal.available if bal.available is not None else bal.value
 

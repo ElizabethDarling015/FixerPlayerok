@@ -161,8 +161,8 @@ async def test_night_skip_reasons_are_logged(caplog):
 def test_global_toggles_order():
     _, markup = build_toggles_menu(make_fixer())
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
-    # noop — заглушка «➖»; ra — «📖 Прочитать все»; dg:time — время сводки.
-    assert rows[:3] == [["mod:autoraise", "noop"], ["mod:autodelivery", "ra"], ["mod:digest", "dg:time"]]
+    # ra — «📖 Прочитать все»; dg:time — время сводки.
+    assert rows[:3] == [["mod:autoraise", "mod:online"], ["mod:autodelivery", "ra"], ["mod:digest", "dg:time"]]
     assert rows[3] == ["mod:night", "night:text"]
 
 

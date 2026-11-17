@@ -362,6 +362,7 @@ class Fixer:
                 plugin_manager=self.plugin_manager,
                 autodelivery_manager=self.autodelivery_manager,
             )
+            self.runner.poll_profile = lambda: self.settings.modules.online
 
             self._runner_thread = threading.Thread(target=self._runner_thread_loop, daemon=True,
                                                    name="fixer-runner")
@@ -478,6 +479,7 @@ class Fixer:
                 plugin_manager=self.plugin_manager,
                 autodelivery_manager=self.autodelivery_manager,
             )
+            self.runner.poll_profile = lambda: self.settings.modules.online
 
             self._playerok_connected = True
         else:
