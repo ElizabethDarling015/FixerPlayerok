@@ -1392,6 +1392,10 @@ class Notifier:
         # второе из пары событий отсекается дедупликацией выше.
         if event_type in (EventTypes.NEW_DEAL, EventTypes.ITEM_PAID):
             deal = event.deal
+            if not getattr(deal, "id", None):
+                # Сделка без ID — не «Новая сделка» с одними «?»: нормальную принесёт опрос.
+                logger.warning("Пропущено уведомление «Новая сделка» без сделки ({})", event_type.name)
+                return
             deal_chat_id = getattr(getattr(deal, "chat", None), "id", None)
             if deal_chat_id:
                 # В чате появилась новая сделка — данные чата в кэше устарели.

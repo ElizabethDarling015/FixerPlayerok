@@ -189,6 +189,15 @@ async def test_pending_deal_has_only_collapse_button():
     assert [b.callback_data for b in bot.markups[0].inline_keyboard[0]] == ["dl:min"]
 
 
+async def test_paid_without_deal_sends_no_empty_new_deal():
+    """Оплата без сделки не даёт «Новую сделку» с «?» и «🆔 —»; нормальная — от опроса."""
+    notifier, fixer, bot = make_notifier()
+    await notifier.on_event(ItemPaidEvent(None, chat(), None, None))
+    assert not any("Новая сделка" in t for _, t in bot.sent)
+    await notifier.on_event(NewDealEvent(None, paid_deal()))
+    assert sum("Новая сделка" in t for _, t in bot.sent) == 1
+
+
 async def test_one_toggle_controls_new_deal():
     notifier, fixer, bot = make_notifier()
     fixer.settings.notifications.new_deal = False

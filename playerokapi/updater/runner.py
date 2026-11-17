@@ -26,6 +26,7 @@ SQLite-журнала выдач (`AutoDeliveryManager.ledger`) — между �
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import queue
@@ -288,6 +289,16 @@ class Runner:
         не нашёлся, событие уходит без чата (автовыдача сообщит «Товар не выдан»).
         """
         deal_id = deal.id if deal and deal.id else None
+        if deal_id is None:
+            # Маркер оплаты пришёл в чат без сделки (Playerok иногда отдаёт `deal: null`). Раньше
+            # событие уходило пустым → «Новая сделка» с «?» и «🆔 —», а через миг — нормальная
+            # от опроса. Берём сделку из чата; не нашлась — оплату принесёт опрос сделок.
+            deal = self._paid_deal_from_chat(chat)
+            if deal is None:
+                logger.info("Оплата в чате %s пришла без сделки — сделку принесёт опрос",
+                            getattr(chat, "id", None) or "?")
+                return
+            deal_id = deal.id
         if fetch_chat and deal_id and chat is None and getattr(deal, "chat", None) is None:
             with self._paid_lock:
                 if deal_id in self._paid_deal_ids:
@@ -313,6 +324,33 @@ class Runner:
         chat_id = getattr(chat, "id", None) or getattr(getattr(deal, "chat", None), "id", None)
         logger.info("Оплата сделки %s (чат %s) — событие ItemPaid", deal_id or "?", chat_id or "не найден")
         self._event_queue.put(events.ItemPaidEvent(self, chat, message, deal))
+
+    def _paid_deal_from_chat(self, chat):
+        """Единственная оплаченная и ещё не обработанная сделка чата, иначе `None`.
+
+        Две и больше таких сделок — не угадываем: оплату по каждой принесёт опрос."""
+        chat_id = getattr(chat, "id", None)
+        if not chat_id:
+            return None
+        try:
+            full = self.account.get_chat(chat_id)
+        except Exception as exc:
+            logger.debug("Чат %s не загрузился для поиска оплаченной сделки: %s", chat_id, exc)
+            return None
+        with self._paid_lock:
+            candidates = [
+                d for d in (getattr(full, "deals", None) or [])
+                if d is not None and getattr(d, "id", None)
+                and getattr(getattr(d, "raw_status", None), "name", None) == "PAID"
+                and d.id not in self._paid_deal_ids
+            ]
+        if len(candidates) != 1:
+            return None
+        found = candidates[0]
+        if getattr(found, "chat", None) is None:
+            with contextlib.suppress(Exception):
+                found.chat = full
+        return found
 
     def _fetch_deal_with_chat(self, deal_id: str, attempt: int = 0):
         """Сделка целиком, если у неё уже есть чат; иначе `None` (404 у свежей сделки — норма)."""
