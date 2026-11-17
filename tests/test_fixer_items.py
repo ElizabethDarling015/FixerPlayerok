@@ -228,6 +228,63 @@ async def test_paid_event_checked_once_after_delay():
     assert fixer.notifier.reactions == [("deal-1", "⚡")]
 
 
+def _fast(module):
+    module.delay = module.retry_delay = 0
+    module.recheck_delays = (0, 0, 0)
+
+
+async def test_lot_relisted_later_switches_thumb_down_to_lightning():
+    """15.11: Playerok выставил лот не сразу — 👎 осталась навсегда. Теперь перепроверка → ⚡."""
+    showing = []
+    module, fixer = showcase(showing)
+    _fast(module)
+    calls = {"n": 0}
+    original = fixer.account.get_my_items
+
+    def get_my_items(status, count, cursor):
+        calls["n"] += 1
+        if calls["n"] == 3:  # на второй перепроверке лот уже на витрине
+            showing.append(lot(1))
+        return original(status, count, cursor)
+    fixer.account.get_my_items = get_my_items
+    await module._after_sale(deal())
+    assert fixer.notifier.reactions == [("deal-1", "👎"), ("deal-1", "⚡")]
+    assert calls["n"] == 3  # дальше не проверяем
+
+
+async def test_lot_never_relisted_keeps_thumb_down():
+    module, fixer = showcase([])
+    _fast(module)
+    await module._after_sale(deal())
+    assert fixer.notifier.reactions == [("deal-1", "👎")]
+
+
+async def test_no_recheck_when_bot_paused_lot_itself():
+    module, fixer = showcase([lot(1)], stock=0, deactivate=True)
+    _fast(module)
+    calls = {"n": 0}
+    original = fixer.account.get_my_items
+    fixer.account.get_my_items = lambda *a: calls.__setitem__("n", calls["n"] + 1) or original(*a)
+    await module._after_sale(deal())
+    assert fixer.notifier.reactions == [("deal-1", "👎")] and calls["n"] == 1
+
+
+async def test_failed_check_is_retried():
+    module, fixer = showcase([lot(1)])
+    _fast(module)
+    original = fixer.account.get_my_items
+    state = {"fail": 1}
+
+    def flaky(*a):
+        if state["fail"]:
+            state["fail"] -= 1
+            raise ConnectionError("нет связи")
+        return original(*a)
+    fixer.account.get_my_items = flaky
+    await module._after_sale(deal())
+    assert fixer.notifier.reactions == [("deal-1", "⚡")]
+
+
 async def test_expired_first_run_silent_then_new_ones_notified():
     old = lot(1, status=ItemStatuses.EXPIRED)
     module, fixer = showcase([old])

@@ -8,6 +8,9 @@
 * привязки автовыдачи сверяются с витриной (новые названия и картинки лотов);
 * на уведомление «Новая сделка» ставится реакция: ⚡ — лот остался на витрине,
   👎 — лота на витрине нет (нужно выставить заново или он снят из-за пустого склада).
+  Playerok иногда выставляет лот заново позже (медленная копия, сбой связи) — поэтому при 👎
+  витрина перепроверяется через 1, 3, 10 и 30 минут, и как только лот появился, реакция
+  меняется на ⚡. Если сама проверка упала (нет связи), она повторяется (`CHECK_RETRIES`).
 
 Раз в сутки бот смотрит сроки выставления лотов на витрине и ставит будильник ровно за сутки
 до снятия. Будильник проверяет лот одним запросом (не подняли ли его) и присылает
@@ -40,6 +43,12 @@ from .base import BaseModule
 
 #: Пауза после оплаты перед проверкой витрины.
 CHECK_DELAY = 15.0
+#: Проверка упала (нет связи) — сколько раз повторить и с какой паузой.
+CHECK_RETRIES = 3
+CHECK_RETRY_DELAY = 60.0
+#: Лота нет на витрине (👎) — когда перепроверить (паузы между проверками, секунды):
+#: через 1, 3, 10 и 30 минут после первой проверки.
+RECHECK_DELAYS = (60.0, 120.0, 420.0, 1200.0)
 #: Как часто проверять истёкшие лоты (и первая проверка — через минуту после старта).
 EXPIRED_INTERVAL = 6 * 3600
 EXPIRED_FIRST_DELAY = 60.0
@@ -75,6 +84,8 @@ class ShowcaseModule(BaseModule):
     def __init__(self, fixer):
         super().__init__(fixer)
         self.delay = CHECK_DELAY
+        self.retry_delay = CHECK_RETRY_DELAY
+        self.recheck_delays = RECHECK_DELAYS
         self._checked_deals: set[str] = set()
         #: Лоты с заведённым будильником «снимут через сутки»: id → срок выставления.
         self._scheduled: dict[str, str] = {}
@@ -100,17 +111,52 @@ class ShowcaseModule(BaseModule):
 
     async def _after_sale(self, deal) -> None:
         await asyncio.sleep(self.delay)
-        try:
-            await self.check_after_sale(deal)
-        except Exception:
-            logger.exception("[витрина] Проверка после продажи упала (сделка {})", deal.id)
+        for attempt in range(1, CHECK_RETRIES + 1):
+            try:
+                recheck = await self.check_after_sale(deal)
+                break
+            except Exception:
+                if attempt == CHECK_RETRIES:
+                    logger.exception("[витрина] Проверка после продажи упала (сделка {})", deal.id)
+                    return
+                logger.warning("[витрина] Проверка после продажи не удалась (сделка {}, попытка {}/{}) — "
+                               "повтор через {:.0f} с", deal.id, attempt, CHECK_RETRIES, self.retry_delay)
+                await asyncio.sleep(self.retry_delay)
+        if recheck:
+            await self._recheck_on_sale(deal)
 
-    async def check_after_sale(self, deal) -> None:
+    async def _recheck_on_sale(self, deal) -> None:
+        """👎 → лот могли выставить позже: перепроверяем витрину, появился — меняем реакцию на ⚡."""
+        name = getattr(getattr(deal, "item", None), "name", None)
+        for pause in self.recheck_delays:
+            await asyncio.sleep(pause)
+            account = self.fixer.account
+            if account is None:
+                continue
+            try:
+                active = await asyncio.to_thread(fetch_items, account, ACTIVE_STATUSES)
+                match = await asyncio.to_thread(stocks.resolve_delivery, self.fixer, deal, True)
+            except Exception as exc:
+                logger.debug("[витрина] Перепроверка витрины не удалась (сделка {}): {}", deal.id, exc)
+                continue
+            if _find_on_sale(active, match, name) is None:
+                continue
+            logger.info("[витрина] Лот сделки {} снова на витрине — реакция ⚡", deal.id)
+            notifier = self.fixer.notifier
+            if notifier is not None:
+                with contextlib.suppress(Exception):
+                    await notifier.react_deal(deal.id, reactions.ON_SALE)
+            return
+
+    async def check_after_sale(self, deal) -> bool:
+        """Проверка витрины после продажи. True — лота на витрине нет, но и бот его не снимал:
+        его могут выставить позже, витрину стоит перепроверить."""
         account = self.fixer.account
         notifier = self.fixer.notifier
         if account is None:
-            return
+            return False
         name = getattr(getattr(deal, "item", None), "name", None)
+        paused = False
         active = await asyncio.to_thread(fetch_items, account, ACTIVE_STATUSES)
         stocks.refresh(self.fixer, active)
         match = await asyncio.to_thread(stocks.resolve_delivery, self.fixer, deal, True)
@@ -147,6 +193,8 @@ class ShowcaseModule(BaseModule):
             emoji = reactions.ON_SALE if on_sale is not None else reactions.OFF_SALE
             with contextlib.suppress(Exception):
                 await notifier.react_deal(deal.id, emoji)
+        # Бот сам снял лот (пустой склад) — ждать его на витрине незачем.
+        return on_sale is None and not paused
 
     # ------------------------------------------------------------------
     # Истёкшие лоты
