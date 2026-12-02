@@ -53,12 +53,14 @@ def test_card_buttons_depend_on_status():
     l10n = make_fixer().l10n
     text, markup = items_panel.build_item_card(l10n, lot(1), "выкл")
     cbs = callbacks(markup)
-    assert {"it:k:it-1", "it:c:it-1", "it:$:it-1", "it:up:it-1", "it:off:it-1"} <= set(cbs)
+    assert {"it:k:it-1", "it:$:it-1", "it:up:it-1", "ul:v:it-1", "it:off:it-1"} <= set(cbs)
+    assert "it:c:it-1" not in cbs  # комментарий в боте больше не правится
     assert "🔁 Автовыставление: вкл" in text and "🚀 Премиум" in text and "В продаже до" in text
     assert "Просмотров: 72" in text and "Продаж: 4" in text
 
     _, markup = items_panel.build_item_card(l10n, lot(2, status=ItemStatuses.DISCONTINUED), "выкл")
     assert "it:on:it-2" in callbacks(markup) and "it:up:it-2" not in callbacks(markup)
+    assert "ul:v:it-2" not in callbacks(markup)  # снятый лот — без автоподнятия
 
     text, markup = items_panel.build_item_card(
         l10n, lot(3, status=ItemStatuses.BLOCKED, status_description="не та категория"), "выкл")
@@ -66,6 +68,45 @@ def test_card_buttons_depend_on_status():
 
     _, markup = items_panel.build_item_card(l10n, lot(4, status=ItemStatuses.EXPIRED), "выкл")
     assert "it:pub:it-4" in callbacks(markup)
+
+
+def test_card_layout_raise_and_price_then_autoraise_and_pause():
+    """Ряд 1 — «⬆️ Поднять | 💰 Цена», ряд 2 — «🤖 Автоподнятие | ⏸ Снять с продажи»."""
+    l10n = make_fixer().l10n
+    _, markup = items_panel.build_item_card(l10n, lot(1), "выкл")
+    rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert rows[1] == ["it:up:it-1", "it:$:it-1"]
+    assert rows[2] == ["ul:v:it-1", "it:off:it-1"]
+    texts = {b.callback_data: b.text for row in markup.inline_keyboard for b in row}
+    assert texts["it:up:it-1"] == "⬆️ Поднять"          # у ручного поднятия — стрелка вверх
+    assert texts["ul:v:it-1"] == "🤖 Автоподнятие: 🔴"  # у автоподнятия — свой значок и индикатор
+
+
+def test_card_autoraise_indicator_green_when_raised_automatically():
+    l10n = make_fixer().l10n
+    _, markup = items_panel.build_item_card(l10n, lot(1), "выкл", raise_on=True)
+    texts = {b.callback_data: b.text for row in markup.inline_keyboard for b in row}
+    assert texts["ul:v:it-1"] == "🤖 Автоподнятие: 🟢"
+
+
+def test_card_without_price_edit_still_has_raise_button():
+    """Заблокированный/нередактируемый лот: цену не поменять, но поднять (APPROVED) можно."""
+    l10n = make_fixer().l10n
+    _, markup = items_panel.build_item_card(l10n, lot(1, is_editable=False), "выкл")
+    rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert ["it:up:it-1"] in rows and "it:$:it-1" not in sum(rows, [])
+
+
+async def test_show_card_marks_autoraise_green_only_when_module_on_and_item_marked():
+    fixer = fixer_with_item(lot(1))
+    fixer.settings.autoraise.items = ["it-1"]
+    for module_on, expected in ((False, "🔴"), (True, "🟢")):
+        fixer.settings.modules.autoraise = module_on
+        message = FakeMessage()
+        await items_panel.show_card(message, fixer, "it-1", item=lot(1))
+        markup = message.edits[-1][1]
+        texts = {b.callback_data: b.text for row in markup.inline_keyboard for b in row}
+        assert texts["ul:v:it-1"].endswith(expected)
 
 
 class FakeMessage:
@@ -355,7 +396,7 @@ def test_blocked_item_has_no_autorelist_toggle_like_on_site():
                   status_description="не та категория")
     text, markup = items_panel.build_item_card(l10n, blocked, "выкл")
     cbs = callbacks(markup)
-    assert "it:k:it-1" not in cbs and "it:c:it-1" not in cbs and "it:$:it-1" not in cbs
+    assert "it:k:it-1" not in cbs and "it:$:it-1" not in cbs
     assert "Автовыставление" not in text
     _, markup = items_panel.build_item_card(l10n, lot(2, status=ItemStatuses.PENDING_MODERATION), "выкл")
     assert "it:k:it-2" in callbacks(markup)
@@ -394,42 +435,6 @@ def test_comment_comes_from_item_data_fields():
     assert comment_field(item) == ("f-1", "Ссылка: https://drive.google.com/x")
     text, _ = items_panel.build_item_card(make_fixer().l10n, item, "выкл")
     assert "drive.google.com" in text and "Комментария нет" not in text
-
-
-async def test_comment_saved_into_data_field_like_site():
-    import time
-
-    from playerokapi.common.enums import GameCategoryDataFieldTypes
-    field = SimpleNamespace(id="f-1", label="Комментарий", type=GameCategoryDataFieldTypes.ITEM_DATA, value="old")
-    fixer = fixer_with_item(lot(1, comment=None, data_fields=[field]))
-    edits = []
-
-    class Bot:
-        async def edit_message_text(self, text, chat_id=None, message_id=None, reply_markup=None, **_):
-            edits.append(text)
-
-    class State:
-        data = {"item_id": "it-1", "since": time.time(), "panel": [1, 9]}
-
-        async def get_data(self):
-            return dict(self.data)
-
-        async def get_state(self):
-            return items_panel.ItemEdit.comment.state
-
-        async def clear(self):
-            pass
-
-    class Msg:
-        text, reply_to_message, bot = "Новая ссылка", None, Bot()
-        chat, message_id = SimpleNamespace(id=1), 5
-
-        async def delete(self):
-            pass
-
-    await items_panel.on_edit_value(Msg(), State(), fixer)
-    assert fixer.account.calls == [("update", "it-1", {"data_fields": {"f-1": "Новая ссылка"}})]
-    assert "Новая ссылка" in edits[-1] and "На модерации" in edits[-1]
 
 
 def _placed(i=1, status=ItemStatuses.APPROVED, sequence=17):

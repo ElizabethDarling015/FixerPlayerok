@@ -13,9 +13,10 @@
 
    * 🔁 Автовыставление — тот же переключатель, что «Оставлять в продаже» на сайте:
      после продажи лот остаётся на витрине (Playerok сам делает проданную копию);
-   * 💬 Комментарий / 💰 Цена — правка на Playerok (после правки комментария лот ненадолго
-     уходит на модерацию, цена — без модерации);
-   * ⬆️ Поднять — платно, сначала экран с ценой; срок выставления начинается заново;
+   * ⬆️ Поднять / 💰 Цена — поднять платно (сначала экран с ценой, срок выставления начинается
+     заново) и правка цены на Playerok (без модерации). Комментарий здесь не правится;
+   * 🤖 Автоподнятие — экран автоподнятия этого лота со своими настройками (см. autoraise.py),
+     индикатор 🟢/🔴 показывает, поднимается ли лот автоматически;
    * ⏸ Снять с продажи / ▶️ Вернуть в продажу — бесплатно;
    * 🔄 Выставить заново — для истёкших лотов, платно, сначала экран с ценой.
 
@@ -61,7 +62,6 @@ _pending: dict[int, dict] = {}
 
 
 class ItemEdit(StatesGroup):
-    comment = State()
     price = State()
 
 
@@ -172,8 +172,9 @@ def format_until(iso: str | None, tz=None) -> str | None:
 
 
 def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", notice: str | None = None,
-                    counts: tuple[int | None, int | None] | None = None):
-    """`counts` — (всего лотов в разделе, из них премиум) для строки «Место в выдаче»."""
+                    counts: tuple[int | None, int | None] | None = None, raise_on: bool = False):
+    """`counts` — (всего лотов в разделе, из них премиум) для строки «Место в выдаче».
+    `raise_on` — лот поднимается автоматически (🟢 на кнопке «🤖 Автоподнятие»)."""
     status = status_name(item) or "?"
     priority = getattr(getattr(item, "priority", None), "name", None)
     lines = [l10n("it_card_title", name=html.escape(item.name or "?")),
@@ -215,12 +216,17 @@ def build_item_card(l10n, item, autodelivery: str, tz=None, back: str = "it", no
     if editable and status in ACTIVE_STATUS_NAMES and getattr(item, "keep_in_sale_available", True) is not False:
         builder.row(InlineKeyboardButton(
             text=l10n("it_btn_keep", state="🟢" if keep else "🔴"), callback_data=f"it:k:{item.id}"))
-    if editable:
-        builder.row(InlineKeyboardButton(text=l10n("it_btn_comment"), callback_data=f"it:c:{item.id}"),
-                    InlineKeyboardButton(text=l10n("it_btn_price"), callback_data=f"it:$:{item.id}"))
-    actions = []
+    top = []
     if status == "APPROVED":
-        actions.append(InlineKeyboardButton(text=l10n("it_btn_raise"), callback_data=f"it:up:{item.id}"))
+        top.append(InlineKeyboardButton(text=l10n("it_btn_raise"), callback_data=f"it:up:{item.id}"))
+    if editable:
+        top.append(InlineKeyboardButton(text=l10n("it_btn_price"), callback_data=f"it:$:{item.id}"))
+    if top:
+        builder.row(*top)
+    actions = []
+    if status in ACTIVE_STATUS_NAMES:
+        actions.append(InlineKeyboardButton(
+            text=l10n("it_btn_autoraise", state="🟢" if raise_on else "🔴"), callback_data=f"ul:v:{item.id}"))
     if getattr(item, "pause_available", False):
         actions.append(InlineKeyboardButton(text=l10n("it_btn_pause"), callback_data=f"it:off:{item.id}"))
     if getattr(item, "republish_available", False):
@@ -344,8 +350,9 @@ async def show_card(message, fixer, item_id: str, notice: str | None = None, sta
         text, markup = fixer.l10n("it_not_found"), None
     else:
         counts = await _section_counts_for(fixer, item)
+        raise_on = bool(fixer.settings.modules.autoraise and item.id in fixer.settings.autoraise.items)
         text, markup = build_item_card(fixer.l10n, item, _autodelivery_state(fixer, item),
-                                       seller_tz(fixer.settings), _back_for(item), notice, counts)
+                                       seller_tz(fixer.settings), _back_for(item), notice, counts, raise_on)
     if state is not None:
         await show_in_panel(message, state, text, markup)
     else:
@@ -560,88 +567,61 @@ async def cb_pay_go(query: CallbackQuery, fixer) -> None:
 
 
 # ----------------------------------------------------------------------
-# Правка комментария и цены
+# Правка цены
 # ----------------------------------------------------------------------
 
-@router.callback_query(F.data.startswith("it:c:") | F.data.startswith("it:$:"))
+@router.callback_query(F.data.startswith("it:$:"))
 async def cb_edit_start(query: CallbackQuery, fixer, state: FSMContext) -> None:
     if await _offline(query, fixer):
         return
-    field = "comment" if query.data.startswith("it:c:") else "price"
     item_id = query.data[5:]
-    await state.set_state(ItemEdit.comment if field == "comment" else ItemEdit.price)
+    await state.set_state(ItemEdit.price)
     await state.update_data(item_id=item_id, since=time.time())
     await remember_panel(state, query.message)
     with suppress(Exception):
         await query.answer()
-    await safe_edit(query.message, *_edit_prompt(fixer.l10n, field, item_id))
+    await safe_edit(query.message, *_edit_prompt(fixer.l10n, item_id))
 
 
-def _edit_prompt(l10n, field: str, item_id: str):
+def _edit_prompt(l10n, item_id: str):
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text=l10n("btn_cancel"), callback_data=f"it:v:{item_id}"))
-    return l10n("it_enter_comment" if field == "comment" else "it_enter_price"), builder.as_markup()
+    return l10n("it_enter_price"), builder.as_markup()
 
 
-@router.message(StateFilter(ItemEdit.comment, ItemEdit.price), F.text)
+@router.message(StateFilter(ItemEdit.price), F.text)
 async def on_edit_value(message: Message, state: FSMContext, fixer) -> None:
     l10n = fixer.l10n
     data = await state.get_data()
-    current = await state.get_state()
     # Reply на уведомление или давно забытое ожидание — не правка лота: отпускаем дальше.
     if message.reply_to_message is not None or time.time() - data.get("since", 0) > WAIT_SECONDS:
         await state.clear()
         raise SkipHandler()
     value = (message.text or "").strip()
     item_id = data.get("item_id")
-    field = "price" if current == ItemEdit.price.state else "comment"
 
     async def fail(error: str) -> None:
-        text, markup = _edit_prompt(l10n, field, item_id)
+        text, markup = _edit_prompt(l10n, item_id)
         await show_in_panel(message, state, with_error(error, text), markup)
 
     if fixer.account is None:
         await fail(l10n("it_offline"))
         return
-    kwargs: dict = {}
-    if field == "price":
-        digits = value.replace(" ", "").replace("₽", "")
-        if not digits.isdigit() or int(digits) <= 0:
-            await fail(l10n("it_bad_price"))
-            return
-        kwargs["price"] = int(digits)
-        notice = l10n("it_price_saved", price=int(digits))
-    elif not value or value.startswith("/"):
-        await fail(l10n("it_bad_comment"))
+    digits = value.replace(" ", "").replace("₽", "")
+    if not digits.isdigit() or int(digits) <= 0:
+        await fail(l10n("it_bad_price"))
         return
-    else:
-        notice = l10n("it_comment_saved")
+    price = int(digits)
     try:
         item = await _load_item(fixer, item_id)
-        field_id = None
-        if field == "comment":
-            # Комментарий — поле данных лота («Данные товара»), как сохраняет сайт;
-            # у старых лотов без такого поля — прежний input.comment.
-            field_id, _ = comment_field(item) if item is not None else (None, "")
-            kwargs = {"data_fields": {field_id: value}} if field_id else {"comment": value}
-        await asyncio.to_thread(fixer.account.update_item, item_id, **kwargs)
+        await asyncio.to_thread(fixer.account.update_item, item_id, price=price)
     except Exception as exc:
         logger.exception("[items] Не удалось изменить лот {}", item_id)
         await fail(l10n("it_failed", error=html.escape(str(exc)[:200])))
         return
     # Показываем сохранённое сразу: Playerok сразу после правки ещё может отдать старое.
     if item is not None:
-        if field == "price":
-            item.price = kwargs["price"]
-            _patch_cached(item_id, price=kwargs["price"])
-        else:
-            if field_id:
-                for data_field in item.data_fields or []:
-                    if data_field.id == field_id:
-                        data_field.value = value
-            else:
-                item.comment = value
-            item.status = ItemStatuses.PENDING_MODERATION  # после правки комментария — модерация
-            _patch_cached(item_id, status=ItemStatuses.PENDING_MODERATION)
-    await show_card(message, fixer, item_id, notice=notice, state=state, item=item)
+        item.price = price
+        _patch_cached(item_id, price=price)
+    await show_card(message, fixer, item_id, notice=l10n("it_price_saved", price=price), state=state, item=item)
     await state.clear()

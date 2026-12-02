@@ -203,7 +203,7 @@ def test_screen_position_mode():
     assert "\n\n━" not in text
     assert "держать в топ-<b>10</b>" in text and "GoLand навсегда — 14 место ⬆️ (1 из 2)" in text
     assert text.splitlines()[:6] == [
-        "⬆️ <b>Автоподнятие</b> 🟢 Включено · 🕒 Сутки",
+        "🤖 <b>Автоподнятие</b> 🟢 Включено · 🕒 Сутки",
         "📊 Режим: по позиции — держать в топ-<b>10</b>",
         "⏱️ Проверка: раз в 4 мин",
         "🕒 Кулдаун: 10 мин",
@@ -263,6 +263,7 @@ class Bot:
 class Msg:
     def __init__(self, text):
         self.text, self.deleted, self.bot, self.chat = text, False, Bot(), N(id=1)
+        self.from_user = N(id=1)
 
     async def delete(self):
         self.deleted = True
@@ -320,7 +321,7 @@ def test_input_screens_texts():
     fixer = make(Account({}), items=[], position=40, check_interval=120, cooldown=600)
     l10n = fixer.l10n
     text, _ = ui._input_screen(l10n, "pos", fixer)
-    assert text == ("⬆️ <b>Автоподнятие</b>\n━━━━━━━━━━━━━━━━━━━\n"
+    assert text == ("🤖 <b>Автоподнятие</b>\n━━━━━━━━━━━━━━━━━━━\n"
                     "Место, ниже которого лот поднимается (от 1 до 500).\nСейчас: <b>40</b>")
     assert ui._input_screen(l10n, "chk", fixer)[0].endswith(
         "Как часто проверять места (в минутах от 1 до 1440).\nСейчас: <b>2 мин</b>")
@@ -347,3 +348,358 @@ def test_refresh_button_updates_places_without_raising_or_streak():
     text, markup = ui.build_screen(fixer, D(2026, 10, 22, 12, 0))
     assert "7 место ⬆️" in text and "проверено в" in text
     assert ["up:l:0", "up:r"] in [[b.callback_data for b in row] for row in markup.inline_keyboard]
+
+
+# ----------------------------------------------------------------------
+# Настройки отдельных лотов: модель и сохранение
+# ----------------------------------------------------------------------
+
+def test_first_setup_copies_common_settings_then_lot_is_independent():
+    fixer = make(Account({}), items=["a"], position=20, check_interval=120, cooldown=300, day_limit=100)
+    c = fixer.settings.autoraise
+    assert not fixer.autoraise.has_own("a") and c.for_lot("a") is c
+    lot = c.ensure_lot("a")
+    assert (lot.position, lot.check_interval, lot.cooldown, lot.day_limit) == (20, 120, 300, 100)
+    assert "items" not in lot.model_dump() and c.ensure_lot("a") is lot  # повторно — та же копия
+    c.position = 30
+    assert lot.position == 20 and c.for_lot("a") is lot  # дальше лот независим
+    c.drop_lot("a")
+    assert not fixer.autoraise.has_own("a") and c.for_lot("a") is c
+
+
+def test_lot_settings_survive_save_and_load(tmp_path):
+    from fixer.settings import load_main_settings, save_main_settings
+    fixer = make(Account({}), items=["it-1"], position=20)
+    lot = fixer.settings.autoraise.ensure_lot("it-1")
+    lot.mode, lot.position, lot.night_enabled = "interval", 7, True
+    fixer.settings.autoraise.ensure_lot("it-2")  # ничего не меняли — всё равно «свои»
+    path = str(tmp_path / "main.toml")
+    save_main_settings(fixer.settings, path)
+    loaded = load_main_settings(path).autoraise
+    assert loaded.position == 20 and loaded.items == ["it-1"]
+    assert (loaded.lots["it-1"].mode, loaded.lots["it-1"].position, loaded.lots["it-1"].night_enabled) == \
+        ("interval", 7, True)
+    assert "it-2" in loaded.lots
+
+
+def test_unmarking_lot_keeps_its_own_settings():
+    fixer = make(Account({}), items=[])
+    s = fixer.autoraise
+    s.set_marked("a", "Лот a", True)
+    fixer.settings.autoraise.ensure_lot("a").position = 3
+    s.set_marked("a", None, False)
+    assert "a" not in fixer.settings.autoraise.items and fixer.settings.autoraise.lots["a"].position == 3
+
+
+# ----------------------------------------------------------------------
+# Настройки отдельных лотов: логика поднятия
+# ----------------------------------------------------------------------
+
+class SpyAccount(Account):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.fetched: list[str] = []
+
+    def get_item(self, item_id):
+        self.fetched.append(item_id)
+        return super().get_item(item_id)
+
+
+def test_each_lot_uses_its_own_position_and_streak():
+    acc = Account({"a": 7, "b": 7})
+    fixer = make(acc, items=["a", "b"], position=10, streak=2, cooldown=0)
+    lot = fixer.settings.autoraise.ensure_lot("a")
+    lot.position, lot.streak = 5, 1
+    run(fixer.autoraise.check_positions())
+    assert acc.raised == ["a"]  # у «a» место 7 ниже его порога 5, серия 1
+    assert fixer.autoraise.state["positions"]["b"]["streak"] == 0  # у «b» 7 в пределах общих 10
+
+
+def test_each_lot_has_its_own_cooldown():
+    acc = Account({"a": 30, "b": 30})
+    fixer = make(acc, items=["a", "b"], streak=1, cooldown=600)
+    fixer.settings.autoraise.ensure_lot("a").cooldown = 0
+    run(fixer.autoraise.check_positions())
+    acc.positions.update(a=30, b=30)
+    run(fixer.autoraise.check_positions())
+    assert acc.raised == ["a", "b", "a"]  # «a» без кулдауна поднимается снова, «b» ждёт
+
+
+def test_tick_checks_each_lot_on_its_own_schedule():
+    acc = SpyAccount({"a": 3, "b": 3})
+    fixer = make(acc, items=["a", "b"], check_interval=240)
+    fixer.settings.autoraise.ensure_lot("a").check_interval = 60
+    s = fixer.autoraise
+    t = time.time()
+    s.state["positions"] = {"a": {"streak": 0, "scan_at": t - 100}, "b": {"streak": 0, "scan_at": t - 100}}
+    run(s.tick())
+    assert acc.fetched == ["a"]  # у «a» проверка раз в минуту (прошло 100 с), у «b» раз в 4 минуты
+
+
+def test_frequent_checks_of_own_lot_do_not_starve_lot_with_old_state():
+    """Состояние от прошлой версии: у «b» нет `scan_at`, срок идёт от общего `last_check`.
+    Частые проверки «a» (свои настройки) общий отсчёт сдвигать не должны."""
+    acc = SpyAccount({"a": 3, "b": 3})
+    fixer = make(acc, items=["a", "b"], check_interval=240)
+    fixer.settings.autoraise.ensure_lot("a").check_interval = 60
+    s = fixer.autoraise
+    t = time.time()
+    s.state["last_check"] = t - 200  # общая проверка была 200 с назад — «b» ещё рано (нужно 240)
+    s.state["positions"] = {"a": {"streak": 0, "scan_at": t - 100}}
+    run(s.tick())
+    assert acc.fetched == ["a"]  # проверили только «a»
+    # Прошло ещё 50 с: «a» снова пора, а «b» — уже 250 с с общей проверки, ему тоже пора.
+    acc.fetched.clear()
+    s.state["last_check"] -= 50
+    s.state["positions"]["a"]["scan_at"] = t - 100
+    run(s.tick())
+    assert acc.fetched == ["a", "b"]
+
+
+def test_lots_in_different_modes_do_not_interfere():
+    acc = SpyAccount({"a": 50, "b": 50})
+    fixer = make(acc, items=["a", "b"], position=10, streak=1, cooldown=0)  # общий режим — по позиции
+    lot = fixer.settings.autoraise.ensure_lot("a")
+    lot.mode, lot.interval = "interval", 3600
+    s = fixer.autoraise
+    t = time.time()
+    s.state["positions"] = {"a": {"streak": 0, "interval_at": t - 3601}, "b": {"streak": 0, "scan_at": t}}
+    run(s.tick())
+    assert acc.raised == ["a"] and acc.fetched == ["a"]  # «a» — по интервалу; «b» ещё не пора проверять
+
+
+def test_own_interval_lot_starts_its_clock_and_does_not_pay_immediately():
+    acc = Account({"a": 50})
+    fixer = make(acc, items=["a"])
+    fixer.settings.autoraise.ensure_lot("a").mode = "interval"
+    s = fixer.autoraise
+    s.state["last_interval_run"] = time.time() - 10**6  # общий отсчёт давно истёк — лота он не касается
+    run(s.tick())
+    assert acc.raised == [] and s.state["positions"]["a"]["interval_at"]
+
+
+def test_enabling_module_restarts_interval_clocks_so_nothing_is_paid_at_once():
+    acc = Account({"a": 50, "b": 50})
+    fixer = make(acc, items=["a", "b"], mode="interval", interval=3600)
+    fixer.settings.autoraise.ensure_lot("b")
+    s = fixer.autoraise
+    old = time.time() - 10**6
+    s.state["last_interval_run"] = old
+    s.state["positions"] = {"a": {"streak": 0}, "b": {"streak": 0, "interval_at": old}}
+    s.restart_clocks()
+    run(s.tick())
+    assert acc.raised == []
+
+
+def test_common_force_check_skips_lots_with_own_settings():
+    fixer = make(Account({}), items=["a", "b"])
+    fixer.settings.autoraise.ensure_lot("b")
+    s = fixer.autoraise
+    t = time.time()
+    s.state["positions"] = {"a": {"streak": 0, "scan_at": t}, "b": {"streak": 0, "scan_at": t}}
+    s.force_check()
+    assert s.state["positions"]["a"]["scan_at"] == 0 and s.state["positions"]["b"]["scan_at"] == t
+    s.force_check("b")
+    assert s.state["positions"]["b"]["scan_at"] == 0
+
+
+def test_lot_limit_counts_only_that_lot_and_names_it_in_notification():
+    acc = Account({"a": 30, "b": 30}, price=13)
+    fixer = make(acc, items=["a", "b"], streak=1, cooldown=0)
+    fixer.settings.autoraise.ensure_lot("a").day_limit = 20
+    s = fixer.autoraise
+    run(s.check_positions())  # оба подняты: 13 ₽ и 13 ₽
+    assert acc.raised == ["a", "b"]
+    acc.positions.update(a=30, b=30)
+    run(s.check_positions())  # у «a» лимит 20, 13 уже потрачено; у «b» лимита нет
+    assert acc.raised == ["a", "b", "b"]
+    limits = [c for c in fixer.notifier.calls if c[0] == "limit"]
+    assert len(limits) == 1
+    kw = limits[0][1]
+    assert kw["limit"] == 20 and kw["spent"] == 13 and kw["item"] == "Лот a"
+
+
+def test_common_limit_is_a_ceiling_for_lots_with_own_limit():
+    acc = Account({"a": 30, "b": 30}, price=13)
+    fixer = make(acc, items=["a", "b"], streak=1, cooldown=0, day_limit=20)
+    fixer.settings.autoraise.ensure_lot("a").day_limit = 0  # у «a» своего лимита нет, но общий — потолок
+    run(fixer.autoraise.check_positions())
+    assert acc.raised == ["a"]  # на «b» общие 20 ₽ уже не хватает
+    limits = [c for c in fixer.notifier.calls if c[0] == "limit"]
+    assert len(limits) == 1 and limits[0][1]["limit"] == 20 and "item" not in limits[0][1]
+
+
+def test_common_reserve_protects_balance_even_if_lot_reserve_is_lower():
+    acc = Account({"a": 30}, price=13, available=60)
+    fixer = make(acc, items=["a"], streak=1, min_balance_reserve=50)
+    fixer.settings.autoraise.ensure_lot("a").min_balance_reserve = 0
+    run(fixer.autoraise.check_positions())
+    assert acc.raised == [] and fixer.notifier.calls[0][0] == "balance"
+
+
+def test_lot_reserve_can_be_higher_than_common():
+    acc = Account({"a": 30}, price=13, available=60)
+    fixer = make(acc, items=["a"], streak=1, min_balance_reserve=0)
+    fixer.settings.autoraise.ensure_lot("a").min_balance_reserve = 50
+    run(fixer.autoraise.check_positions())
+    assert acc.raised == [] and fixer.notifier.calls[0][0] == "balance"
+
+
+# ----------------------------------------------------------------------
+# Экран лота и его обработчики
+# ----------------------------------------------------------------------
+
+def _rows(markup):
+    return [[b.callback_data for b in row] for row in markup.inline_keyboard]
+
+
+def test_lot_screen_common_settings_then_own_settings():
+    fixer = make(Account({}), items=["a"], position=12)
+    ui._lot_info["a"] = ("GoLand навсегда", True, True)
+    text, markup = ui.build_lot_screen(fixer, "a", now=D(2026, 10, 22, 12, 0))
+    rows = _rows(markup)
+    assert text.splitlines()[0] == "🤖 <b>Автоподнятие лота</b> 🟢 Включено · 🕒 Сутки"
+    assert "🎁 GoLand навсегда" in text and "Настройки: общие" in text and "топ-<b>12</b>" in text
+    assert rows[0] == ["ul:on:a"] and ["ul:mode:a"] in rows and ["ul:in:chk:a", "ul:in:pos:a"] in rows
+    assert ["ul:in:cd:a", "ul:streak:a"] in rows and "ul:drop:a" not in sum(rows, [])
+    assert rows[-1] == ["it:v:a", "menu"]  # «Назад» — в карточку товара
+    fixer.settings.autoraise.ensure_lot("a")
+    text, markup = ui.build_lot_screen(fixer, "a", back="up:l:2", now=D(2026, 10, 22, 12, 0))
+    rows = _rows(markup)
+    assert "Настройки: свои" in text and ["ul:drop:a"] in rows and rows[-1] == ["up:l:2", "menu"]
+
+
+def test_lot_screen_uses_lot_values_not_common_ones():
+    fixer = make(Account({}), items=["a"], position=10, day_limit=0)
+    lot = fixer.settings.autoraise.ensure_lot("a")
+    lot.position, lot.day_limit, lot.night_enabled = 4, 50, True
+    ui._lot_info["a"] = ("Лот a", True, True)
+    text, markup = ui.build_lot_screen(fixer, "a", now=D(2026, 10, 22, 12, 0))
+    buttons = [b.text for row in markup.inline_keyboard for b in row]
+    assert "держать в топ-<b>4</b>" in text and "📊 Место: 4" in buttons
+    assert "☀️ Лимит днём: 50 ₽" in buttons and any(c == "ul:in:nf:a" for c in sum(_rows(markup), []))
+
+
+def test_lot_screen_warns_about_regular_lot_and_switched_off_module():
+    fixer = make(Account({}), items=[])
+    ui._lot_info["r"] = ("Обычный", False, True)
+    text, markup = ui.build_lot_screen(fixer, "r")
+    assert "не премиум" in text and "🔴 Выключено" in text.splitlines()[0]
+    fixer.settings.autoraise.items = ["r"]
+    fixer.settings.modules.autoraise = False
+    text, _ = ui.build_lot_screen(fixer, "r")
+    assert "выключено в общих настройках" in text
+
+
+def test_common_screen_marks_lots_with_own_settings_and_uses_their_status():
+    fixer = make(Account({"a": 14}), items=["a"], position=10, streak=2)
+    fixer.settings.autoraise.ensure_lot("a").position = 20  # у лота свой порог: 14 — в норме
+    fixer.autoraise.state["positions"]["a"] = {"name": "GoLand", "pos": 14, "streak": 1}
+    text, _ = ui.build_screen(fixer, D(2026, 10, 22, 12, 0))
+    assert "• GoLand 🛠 — 14 место ✅" in text
+
+
+def test_lots_list_has_settings_button_per_lot():
+    l10n = make_fixer().l10n
+    lots = [("a", "Лот A", True, True), ("b", "Лот B", True, True)]
+    text, markup = ui.build_lots_screen(l10n, lots, ["a"], 0, own={"b"})
+    assert _rows(markup)[:2] == [["up:t:a", "ul:w:0:a"], ["up:t:b", "ul:w:0:b"]]
+    assert [b.text for b in markup.inline_keyboard[0]] == ["✅ Лот A", "⚙️"]
+    assert markup.inline_keyboard[1][1].text == "🛠"
+    assert "⚙️ — настройки автоподнятия" in text
+
+
+def test_lot_input_copies_common_settings_on_first_edit(monkeypatch):
+    saved = []
+    monkeypatch.setattr(ui, "save_main_settings", lambda s: saved.append(s))
+    fixer = make(Account({}), items=["a"], position=10, cooldown=300, day_limit=100)
+    msg = Msg("15")
+    state = FakeState({"field": "pos", "item_id": "a", "panel": [1, 5]})
+    asyncio.run(ui.on_input(msg, state, fixer))
+    c = fixer.settings.autoraise
+    assert c.position == 10  # общие не тронуты
+    lot = c.lots["a"]
+    assert (lot.position, lot.cooldown, lot.day_limit) == (15, 300, 100) and saved and state.cleared
+    assert msg.deleted and "топ-<b>15</b>" in msg.bot.edits[-1] and "Настройки: свои" in msg.bot.edits[-1]
+
+
+def test_lot_bad_input_does_not_create_own_settings(monkeypatch):
+    monkeypatch.setattr(ui, "save_main_settings", lambda s: pytest.fail("сохранять нечего"))
+    fixer = make(Account({}), items=["a"])
+    msg = Msg("сто")
+    state = FakeState({"field": "pos", "item_id": "a", "panel": [1, 5]})
+    asyncio.run(ui.on_input(msg, state, fixer))
+    assert "a" not in fixer.settings.autoraise.lots and not state.cleared
+    assert "⚠️ Нужно целое число." in msg.bot.edits[-1] and "Автоподнятие лота" in msg.bot.edits[-1]
+
+
+def test_lot_input_screen_cancel_returns_to_lot_screen():
+    fixer = make(Account({}), items=["a"], position=40)
+    text, markup = ui._input_screen(fixer.l10n, "pos", fixer, "a")
+    assert _rows(markup) == [["ul:s:a"]] and text.endswith("Сейчас: <b>40</b>")
+    fixer.settings.autoraise.ensure_lot("a").position = 7
+    assert ui._input_screen(fixer.l10n, "pos", fixer, "a")[0].endswith("Сейчас: <b>7</b>")  # значение лота
+
+
+class Query:
+    def __init__(self, data, user_id=1):
+        self.data, self.from_user, self.alerts, self.edits = data, N(id=user_id), [], []
+        self.message = N(edit_text=self._edit, photo=None)
+
+    async def _edit(self, text, reply_markup=None, **_):
+        self.edits.append((text, reply_markup))
+
+    async def answer(self, text=None, show_alert=False, **_):
+        self.alerts.append((text, show_alert))
+
+
+def test_lot_toggle_marks_premium_lot_and_refuses_regular(monkeypatch):
+    monkeypatch.setattr(ui, "save_main_settings", lambda s: None)
+    fixer = make(Account({}), items=[])
+    ui._lot_info["a"] = ("Лот a", True, True)
+    ui._lot_info["r"] = ("Обычный", False, True)
+    q = Query("ul:on:a")
+    asyncio.run(ui.cb_lot_toggle(q, fixer))
+    assert fixer.settings.autoraise.items == ["a"] and "🟢 Включено" in q.edits[-1][0]
+    asyncio.run(ui.cb_lot_toggle(Query("ul:on:a"), fixer))
+    assert fixer.settings.autoraise.items == []
+    q = Query("ul:on:r")
+    asyncio.run(ui.cb_lot_toggle(q, fixer))
+    assert fixer.settings.autoraise.items == [] and q.alerts[-1][1] is True
+
+
+def test_lot_mode_toggle_creates_own_settings_and_drop_returns_to_common(monkeypatch):
+    monkeypatch.setattr(ui, "save_main_settings", lambda s: None)
+    fixer = make(Account({}), items=["a"], mode="position")
+    asyncio.run(ui.cb_lot_mode(Query("ul:mode:a"), fixer))
+    c = fixer.settings.autoraise
+    assert c.lots["a"].mode == "interval" and c.mode == "position"  # общий режим не тронут
+    assert fixer.autoraise.state["positions"]["a"]["interval_at"]  # отсчёт интервала лота пошёл
+    asyncio.run(ui.cb_lot_drop(Query("ul:drop:a"), fixer))
+    assert "a" not in c.lots and fixer.autoraise.params("a") is c
+    assert "interval_at" not in fixer.autoraise.state["positions"]["a"]
+
+
+def test_lot_night_and_streak_buttons_edit_only_the_lot(monkeypatch):
+    monkeypatch.setattr(ui, "save_main_settings", lambda s: None)
+    fixer = make(Account({}), items=["a"], streak=2)
+    asyncio.run(ui.cb_lot_night(Query("ul:night:a"), fixer))
+    asyncio.run(ui.cb_lot_streak(Query("ul:streak:a"), fixer))
+    c = fixer.settings.autoraise
+    assert c.lots["a"].night_enabled is True and c.lots["a"].streak == 3
+    assert c.night_enabled is False and c.streak == 2
+
+
+def test_lot_open_remembers_where_back_leads(monkeypatch):
+    fixer = make(Account({"a": 3}), items=["a"])
+    st = FakeState({})
+    q = Query("ul:w:2:a")
+    asyncio.run(ui.cb_lot_open(q, fixer, st))
+    assert _rows(q.edits[-1][1])[-1] == ["up:l:2", "menu"]  # из списка лотов — назад в список
+    q = Query("ul:s:a")
+    asyncio.run(ui.cb_lot_open(q, fixer, st))
+    assert _rows(q.edits[-1][1])[-1] == ["up:l:2", "menu"]  # «показать снова» не меняет «Назад»
+    q = Query("ul:v:a")
+    asyncio.run(ui.cb_lot_open(q, fixer, st))
+    assert _rows(q.edits[-1][1])[-1] == ["it:v:a", "menu"]  # из карточки — назад в карточку
+    assert ui._lot_info["a"] == ("Лот a", True, True)

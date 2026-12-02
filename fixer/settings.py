@@ -80,14 +80,14 @@ class ModulesSettings(BaseModel):
     night: bool = False
 
 
-class AutoRaiseSettings(BaseModel):
-    """Секция `[autoraise]` — автоподнятие отмеченных премиум-лотов (см. `fixer/autoraise.py`).
+class RaiseParams(BaseModel):
+    """Параметры автоподнятия — один и тот же набор для общих настроек и для каждого лота.
 
     Режимы: ``position`` — лот поднимается, когда выпал ниже места `position` (проверка раз
     в `check_interval` с, нужно `streak` проверок подряд, не чаще раза в `cooldown` с);
-    ``interval`` — все отмеченные лоты поднимаются раз в `interval` с. Ночью (если включено)
-    действуют свои место / интервал / лимит. Лимит трат — на «день» и на «ночь» отдельно
-    (без ночного режима — на календарные сутки), 0 — без лимита. Время — пояс продавца.
+    ``interval`` — лот поднимается раз в `interval` с. Ночью (если включено) действуют свои
+    место / интервал / лимит. Лимит трат — на «день» и на «ночь» отдельно (без ночного
+    режима — на календарные сутки), 0 — без лимита. Время — пояс продавца.
     """
 
     mode: str = "position"
@@ -104,8 +104,6 @@ class AutoRaiseSettings(BaseModel):
     night_position: int = Field(default=25, ge=1, le=500)
     night_interval: float = Field(default=4 * 60 * 60, gt=0)
     night_limit: int = Field(default=0, ge=0)
-    #: ID отмеченных лотов (поднимаются только они).
-    items: list[str] = Field(default_factory=list)
 
     @field_validator("mode")
     @classmethod
@@ -118,6 +116,46 @@ class AutoRaiseSettings(BaseModel):
     @classmethod
     def _night_time(cls, value: str) -> str:
         return _check_hhmm(value)
+
+
+class LotRaiseSettings(RaiseParams):
+    """Секция `[autoraise.lots."<ID лота>"]` — собственные настройки автоподнятия лота.
+
+    Полный набор параметров, независимый от общих: при первой настройке лота он копируется
+    из общих настроек, дальше лот настраивается отдельно (кнопка «Автоподнятие» в карточке
+    товара). Общие настройки продолжают действовать для отмеченных лотов без своих настроек,
+    а общий лимит трат и общий неснижаемый остаток — потолок для всех лотов сразу."""
+
+
+class AutoRaiseSettings(RaiseParams):
+    """Секция `[autoraise]` — автоподнятие отмеченных премиум-лотов (см. `fixer/autoraise.py`).
+
+    Параметры секции — общие настройки: они действуют для отмеченных лотов, у которых нет
+    своих (`lots`), и служат образцом для первой настройки лота. Подробности о режимах — в
+    `RaiseParams`.
+    """
+
+    #: ID отмеченных лотов (поднимаются только они).
+    items: list[str] = Field(default_factory=list)
+    #: Собственные настройки лотов (ключ — ID лота). Отметка лота (`items`) от них не зависит.
+    lots: dict[str, LotRaiseSettings] = Field(default_factory=dict)
+
+    def for_lot(self, item_id: str) -> RaiseParams:
+        """Настройки, по которым работает лот: собственные, а если их нет — общие."""
+        lot = self.lots.get(item_id)
+        return lot if lot is not None else self
+
+    def ensure_lot(self, item_id: str) -> LotRaiseSettings:
+        """Собственные настройки лота; если их ещё нет — копия общих на этот момент."""
+        lot = self.lots.get(item_id)
+        if lot is None:
+            lot = LotRaiseSettings.model_validate(self.model_dump(exclude={"items", "lots"}))
+            self.lots[item_id] = lot
+        return lot
+
+    def drop_lot(self, item_id: str) -> None:
+        """Удаляет собственные настройки лота — он снова работает по общим."""
+        self.lots.pop(item_id, None)
 
 
 class AutoDeliverySettings(BaseModel):

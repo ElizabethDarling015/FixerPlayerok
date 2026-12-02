@@ -1,4 +1,8 @@
-"""Настройки → «⬆️ Автоподнятие»: экран модуля, все настройки и выбор лотов — в одном сообщении.
+"""Настройки → «🤖 Автоподнятие»: экран модуля, все настройки и выбор лотов — в одном сообщении.
+
+У каждого лота есть и свой экран (кнопка «🤖 Автоподнятие» в карточке товара и «⚙️» в списке
+лотов): там те же настройки, но только для этого лота. Первое же изменение копирует общие
+настройки в `[autoraise.lots."<ID>"]`, дальше лот независим; «↩️ Вернуть общие» удаляет копию.
 
 Значения вводятся сообщением: бот удаляет его и показывает результат (или «⚠️ …») в этом же
 сообщении. Переключатели (вкл/выкл, режим, ночь, «проверок подряд») — нажатием.
@@ -18,7 +22,8 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from loguru import logger
 
-from ...autoraise import _is_active, _is_premium, current_interval, is_night, target_position
+from ...autoraise import (_is_active, _is_premium, current_interval, current_window, is_night,
+                          target_position)
 from ...settings import _check_hhmm, save_main_settings
 from .common import nav_row, paginate, pager_row, remember_panel, safe_edit, show_in_panel, with_error
 
@@ -47,6 +52,10 @@ FIELDS = {
 
 #: Последний загруженный список лотов (tg_user_id → [(id, name, premium, active)]).
 _lots_cache: dict[int, list[tuple[str, str, bool, bool]]] = {}
+#: Что известно о лоте с экрана «🤖 Автоподнятие лота» (item_id → (название, премиум, активен)).
+_lot_info: dict[str, tuple[str, bool, bool]] = {}
+#: Куда ведёт «Назад» с экрана лота (tg_user_id, item_id → callback): в карточку или в список лотов.
+_lot_back: dict[tuple[int, str], str] = {}
 
 
 class RaiseInput(StatesGroup):
@@ -85,44 +94,84 @@ def _short(name: str, limit: int = NAME_LIMIT) -> str:
     return name if len(name) <= limit else name[:limit - 1].rstrip() + "…"
 
 
+def _time_label(l10n, params, night: bool) -> str:
+    return l10n("up_night" if night else ("up_day" if params.night_enabled else "up_allday"))
+
+
+def _param_lines(l10n, service, params, now: datetime.datetime, item_id: str | None = None) -> list[str]:
+    """Строки с настройками — общими или одного лота (`item_id`): режим, проверка, ночь, траты, остаток."""
+    state = service.state
+    lines = []
+    if params.mode == "position":
+        lines.append(l10n("up_mode_position_line", position=target_position(params, now)))
+        lines.append(l10n("up_check_line", check=_minutes(params.check_interval)))
+        lines.append(l10n("up_cooldown_line", cooldown=_minutes(params.cooldown)))
+        lines.append(l10n("up_streak_line", streak=params.streak))
+    else:
+        lines.append(l10n("up_mode_interval_line", interval=_minutes(current_interval(params, now))))
+        nxt = service.next_interval_run(item_id)
+        active = service.enabled and (item_id is None or item_id in service.cfg.items)
+        if active and nxt:
+            lines.append(l10n("up_next_run", time=nxt.strftime("%d.%m %H:%M")))
+    if params.night_enabled:
+        night_value = (l10n("up_night_pos", position=params.night_position) if params.mode == "position"
+                       else l10n("up_night_int", interval=_minutes(params.night_interval)))
+        lines.append(l10n("up_night_line", start=params.night_from, end=params.night_to, value=night_value,
+                          limit=_limit_line(params.night_limit, l10n)))
+    window = current_window(params, now)
+    lines.append(l10n("up_spent_line", window=l10n("raise_window_" + window.kind),
+                      spent=_rub(service.spent_in(window, item_id)), limit=_limit_line(window.limit, l10n)))
+    if params.min_balance_reserve:
+        lines.append(l10n("up_reserve_line", reserve=_rub(params.min_balance_reserve)))
+    return lines
+
+
+def _param_rows(l10n, params, suffix: str = "", prefix: str = "up") -> list[list]:
+    """Кнопки настроек: у общего экрана `up:…`, у экрана лота `ul:…:<ID лота>` (`suffix`)."""
+    def cb(*parts: str) -> str:
+        return ":".join((prefix, *parts)) + suffix
+
+    rows = [[_btn(l10n("up_btn_mode_position" if params.mode == "position" else "up_btn_mode_interval"),
+                  cb("mode"))]]
+    if params.mode == "position":
+        rows.append([_btn(l10n("up_btn_chk", value=_minutes(params.check_interval)), cb("in", "chk")),
+                     _btn(l10n("up_btn_pos", value=params.position), cb("in", "pos"))])
+        rows.append([_btn(l10n("up_btn_cd", value=_minutes(params.cooldown)), cb("in", "cd")),
+                     _btn(l10n("up_btn_streak", value=params.streak), cb("streak"))])
+    else:
+        rows.append([_btn(l10n("up_btn_int", value=_minutes(params.interval)), cb("in", "int"))])
+    rows.append([_btn(l10n("up_btn_dl" if params.night_enabled else "up_btn_dl_all",
+                           value=_limit(params.day_limit, l10n)), cb("in", "dl")),
+                 _btn(l10n("up_btn_res", value=_rub(params.min_balance_reserve)), cb("in", "res"))])
+    rows.append([_btn(l10n("up_btn_night_on" if params.night_enabled else "up_btn_night_off"), cb("night"))])
+    if params.night_enabled:
+        rows.append([_btn(l10n("up_btn_nf", value=params.night_from), cb("in", "nf")),
+                     _btn(l10n("up_btn_nt", value=params.night_to), cb("in", "nt"))])
+        night_btn = (_btn(l10n("up_btn_npos", value=params.night_position), cb("in", "npos"))
+                     if params.mode == "position"
+                     else _btn(l10n("up_btn_nint", value=_minutes(params.night_interval)), cb("in", "nint")))
+        rows.append([night_btn, _btn(l10n("up_btn_nl", value=_limit(params.night_limit, l10n)), cb("in", "nl"))])
+    return rows
+
+
 def build_screen(fixer, now: datetime.datetime | None = None) -> tuple[str, InlineKeyboardMarkup]:
     l10n = fixer.l10n
     service = fixer.autoraise
     cfg = fixer.settings.autoraise
     now = now or service.now()
     night = is_night(cfg, now)
-    window = service.window()
-    spent = service.spent_in(window)
     state = service.state
     enabled = service.enabled
 
     lines = [l10n("up_title", status=l10n("up_on" if enabled else "up_off"),
-                  time=l10n("up_night" if night else ("up_day" if cfg.night_enabled else "up_allday")))]
-    if cfg.mode == "position":
-        lines.append(l10n("up_mode_position_line", position=target_position(cfg, now)))
-        lines.append(l10n("up_check_line", check=_minutes(cfg.check_interval)))
-        lines.append(l10n("up_cooldown_line", cooldown=_minutes(cfg.cooldown)))
-        lines.append(l10n("up_streak_line", streak=cfg.streak))
-    else:
-        lines.append(l10n("up_mode_interval_line", interval=_minutes(current_interval(cfg, now))))
-        nxt = service.next_interval_run()
-        if enabled and nxt:
-            lines.append(l10n("up_next_run", time=nxt.strftime("%d.%m %H:%M")))
-    if cfg.night_enabled:
-        night_value = (l10n("up_night_pos", position=cfg.night_position) if cfg.mode == "position"
-                       else l10n("up_night_int", interval=_minutes(cfg.night_interval)))
-        lines.append(l10n("up_night_line", start=cfg.night_from, end=cfg.night_to, value=night_value,
-                          limit=_limit_line(cfg.night_limit, l10n)))
-    lines.append(l10n("up_spent_line", window=l10n("raise_window_" + window.kind), spent=_rub(spent),
-                      limit=_limit_line(window.limit, l10n)))
-    if cfg.min_balance_reserve:
-        lines.append(l10n("up_reserve_line", reserve=_rub(cfg.min_balance_reserve)))
+                  time=_time_label(l10n, cfg, night))]
+    lines.extend(_param_lines(l10n, service, cfg, now))
 
     lines.append(SEPARATOR)
     if not cfg.items:
         lines.append(l10n("up_no_items"))
     else:
-        if cfg.mode == "position":
+        if any(service.params(i).mode == "position" for i in cfg.items):
             checked = max(state.get("last_check") or 0, state.get("refreshed_at") or 0)
             head = l10n("up_positions_head")
             if checked:
@@ -130,35 +179,63 @@ def build_screen(fixer, now: datetime.datetime | None = None) -> tuple[str, Inli
             lines.append(head)
         else:
             lines.append(l10n("up_items_head"))
-        target = target_position(cfg, now)
         for item_id in cfg.items:
+            params = service.params(item_id)
             entry = state["positions"].get(item_id, {})
             name = html.escape(_short(entry.get("name") or state["names"].get(item_id) or item_id[:8]))
-            lines.append("• " + name + " — " + _item_status(l10n, cfg, entry, target))
+            own = " 🛠" if service.has_own(item_id) else ""
+            lines.append("• " + name + own + " — " + _item_status(l10n, params, entry, target_position(params, now)))
     lines.append(SEPARATOR)
     lines.append(l10n("up_hint"))
 
-    rows = [[_btn(l10n("up_btn_on" if enabled else "up_btn_off"), "up:on"),
-             _btn(l10n("up_btn_mode_position" if cfg.mode == "position" else "up_btn_mode_interval"), "up:mode")]]
-    if cfg.mode == "position":
-        rows.append([_btn(l10n("up_btn_chk", value=_minutes(cfg.check_interval)), "up:in:chk"),
-                     _btn(l10n("up_btn_pos", value=cfg.position), "up:in:pos")])
-        rows.append([_btn(l10n("up_btn_cd", value=_minutes(cfg.cooldown)), "up:in:cd"),
-                     _btn(l10n("up_btn_streak", value=cfg.streak), "up:streak")])
-    else:
-        rows.append([_btn(l10n("up_btn_int", value=_minutes(cfg.interval)), "up:in:int")])
-    rows.append([_btn(l10n("up_btn_dl" if cfg.night_enabled else "up_btn_dl_all", value=_limit(cfg.day_limit, l10n)),
-                      "up:in:dl"),
-                 _btn(l10n("up_btn_res", value=_rub(cfg.min_balance_reserve)), "up:in:res")])
-    rows.append([_btn(l10n("up_btn_night_on" if cfg.night_enabled else "up_btn_night_off"), "up:night")])
-    if cfg.night_enabled:
-        rows.append([_btn(l10n("up_btn_nf", value=cfg.night_from), "up:in:nf"),
-                     _btn(l10n("up_btn_nt", value=cfg.night_to), "up:in:nt")])
-        night_btn = (_btn(l10n("up_btn_npos", value=cfg.night_position), "up:in:npos") if cfg.mode == "position"
-                     else _btn(l10n("up_btn_nint", value=_minutes(cfg.night_interval)), "up:in:nint"))
-        rows.append([night_btn, _btn(l10n("up_btn_nl", value=_limit(cfg.night_limit, l10n)), "up:in:nl")])
+    rows = [[_btn(l10n("up_btn_on" if enabled else "up_btn_off"), "up:on")]]
+    # «Режим» стоит в одном ряду с переключателем модуля, как раньше.
+    param_rows = _param_rows(l10n, cfg)
+    rows[0].append(param_rows[0][0])
+    rows.extend(param_rows[1:])
     rows.append([_btn(l10n("up_btn_lots", count=len(cfg.items)), "up:l:0"), _btn(l10n("ld_btn_refresh"), "up:r")])
     rows.append(nav_row(l10n))
+    return "\n".join(lines), _kb(rows)
+
+
+# ----------------------------------------------------------------------
+# Экран автоподнятия одного лота
+# ----------------------------------------------------------------------
+
+def build_lot_screen(fixer, item_id: str, back: str | None = None,
+                     now: datetime.datetime | None = None) -> tuple[str, InlineKeyboardMarkup]:
+    """Настройки автоподнятия лота: свои, а пока их нет — общие (первое изменение их копирует)."""
+    l10n = fixer.l10n
+    service = fixer.autoraise
+    cfg = service.cfg
+    params = service.params(item_id)
+    now = now or service.now()
+    marked = item_id in cfg.items
+    info = _lot_info.get(item_id)
+    entry = service.state["positions"].get(item_id, {})
+    name = (info[0] if info else None) or entry.get("name") or service.state["names"].get(item_id) or item_id[:8]
+
+    lines = [l10n("ul_title", status=l10n("up_on" if marked else "up_off"),
+                  time=_time_label(l10n, params, is_night(params, now))),
+             l10n("ul_name", name=html.escape(_short(name))),
+             l10n("ul_settings_own" if service.has_own(item_id) else "ul_settings_shared")]
+    if marked and not service.enabled:
+        lines.append(l10n("ul_module_off"))
+    if info and not (info[1] and info[2]):
+        lines.append(l10n("ul_not_premium"))
+    lines.append(SEPARATOR)
+    lines.extend(_param_lines(l10n, service, params, now, item_id))
+    if marked:
+        lines.append(l10n("ul_now_line", status=_item_status(l10n, params, entry, target_position(params, now))))
+    lines.append(SEPARATOR)
+    lines.append(l10n("ul_hint"))
+
+    suffix = f":{item_id}"
+    param_rows = _param_rows(l10n, params, suffix=suffix, prefix="ul")
+    rows = [[_btn(l10n("ul_btn_on" if marked else "ul_btn_off"), f"ul:on{suffix}")], *param_rows]
+    if service.has_own(item_id):
+        rows.append([_btn(l10n("ul_btn_drop"), f"ul:drop{suffix}")])
+    rows.append(nav_row(l10n, back or f"it:v:{item_id}"))
     return "\n".join(lines), _kb(rows)
 
 
@@ -177,7 +254,8 @@ def _item_status(l10n, cfg, entry: dict, target: int) -> str:
 
 
 def build_lots_screen(l10n, lots: list[tuple[str, str, bool, bool]], marked: list[str], page: int,
-                      names: dict | None = None) -> tuple[str, InlineKeyboardMarkup]:
+                      names: dict | None = None, own=()) -> tuple[str, InlineKeyboardMarkup]:
+    """`own` — ID лотов со своими настройками автоподнятия (у них «🛠» вместо «⚙️»)."""
     names = names or {}
     premium = [lot for lot in lots if lot[2] and lot[3]]
     others = len([lot for lot in lots if lot[3] and not lot[2]])
@@ -196,7 +274,8 @@ def build_lots_screen(l10n, lots: list[tuple[str, str, bool, bool]], marked: lis
         on = item_id in marked
         mark = "✅" if on else "▫️"
         warn = "" if is_premium else " ⚠️"
-        rows.append([_btn(f"{mark} {_short(name, BUTTON_NAME_LIMIT)}{warn}", f"up:t:{item_id}")])
+        rows.append([_btn(f"{mark} {_short(name, BUTTON_NAME_LIMIT)}{warn}", f"up:t:{item_id}"),
+                     _btn("🛠" if item_id in own else "⚙️", f"ul:w:{page}:{item_id}")])
     pager = pager_row("up:l", page, pages)
     if pager:
         rows.append(pager)
@@ -204,8 +283,9 @@ def build_lots_screen(l10n, lots: list[tuple[str, str, bool, bool]], marked: lis
     return "\n".join(text), _kb(rows)
 
 
-def _input_screen(l10n, key: str, fixer) -> tuple[str, InlineKeyboardMarkup]:
-    cfg = fixer.settings.autoraise
+def _input_screen(l10n, key: str, fixer, item_id: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
+    service = fixer.autoraise
+    cfg = service.params(item_id) if item_id else fixer.settings.autoraise
     attr, kind, lo, hi, mult = FIELDS[key]
     current = getattr(cfg, attr)
     if kind == "min":
@@ -214,9 +294,15 @@ def _input_screen(l10n, key: str, fixer) -> tuple[str, InlineKeyboardMarkup]:
         shown = _limit(current, l10n) if attr != "min_balance_reserve" else _rub(current)
     else:
         shown = str(current)
-    text = (l10n("up_title_short") + "\n" + SEPARATOR + "\n"
+    if item_id:
+        name = service.state["names"].get(item_id) or (_lot_info.get(item_id) or ("",))[0] or item_id[:8]
+        head = l10n("ul_input_head", name=html.escape(_short(name)))
+        cancel = f"ul:s:{item_id}"
+    else:
+        head, cancel = l10n("up_title_short"), "up:cancel"
+    text = (head + "\n" + SEPARATOR + "\n"
             + l10n("up_in_" + key, current=html.escape(shown), lo=lo, hi=hi))
-    return text, _kb([[_btn(l10n("wd_btn_cancel"), "up:cancel")]])
+    return text, _kb([[_btn(l10n("wd_btn_cancel"), cancel)]])
 
 
 def parse_value(key: str, raw: str) -> tuple[object | None, str | None]:
@@ -289,8 +375,8 @@ async def cb_toggle(query: CallbackQuery, fixer) -> None:
     modules = fixer.settings.modules
     modules.autoraise = not modules.autoraise
     _save(fixer)
-    if modules.autoraise and fixer.settings.autoraise.mode == "interval":
-        fixer.autoraise.reset_interval_clock()
+    if modules.autoraise:
+        fixer.autoraise.restart_clocks()
     logger.info("[autoraise] Автоподнятие {}", "включено" if modules.autoraise else "выключено")
     await _answer(query)
     await _show(query, fixer)
@@ -304,7 +390,7 @@ async def cb_mode(query: CallbackQuery, fixer) -> None:
     if cfg.mode == "interval":
         fixer.autoraise.reset_interval_clock()
     else:
-        fixer.autoraise.state["last_check"] = 0  # проверить места сразу
+        fixer.autoraise.force_check()  # проверить места сразу
     await _answer(query)
     await _show(query, fixer)
 
@@ -334,7 +420,7 @@ async def cb_input(query: CallbackQuery, fixer, state: FSMContext) -> None:
         await _answer(query)
         return
     await state.set_state(RaiseInput.value)
-    await state.update_data(field=key)
+    await state.update_data(field=key, item_id=None)
     await remember_panel(state, query.message)
     await _answer(query)
     text, markup = _input_screen(fixer.l10n, key, fixer)
@@ -344,25 +430,33 @@ async def cb_input(query: CallbackQuery, fixer, state: FSMContext) -> None:
 @router.message(StateFilter(RaiseInput.value))
 async def on_input(message: Message, state: FSMContext, fixer) -> None:
     l10n = fixer.l10n
-    key = (await state.get_data()).get("field")
+    data = await state.get_data()
+    key = data.get("field")
+    item_id = data.get("item_id")  # есть — вводим значение для лота, нет — общее
     if key not in FIELDS:
         await state.clear()
         return
     value, error = parse_value(key, message.text or "")
     if error:
         attr, _, lo, hi, _ = FIELDS[key]
-        text, markup = _input_screen(l10n, key, fixer)
+        text, markup = _input_screen(l10n, key, fixer, item_id)
         await show_in_panel(message, state, with_error(l10n(error, lo=lo, hi=hi), text), markup)
         return
     attr = FIELDS[key][0]
-    setattr(fixer.settings.autoraise, attr, value)
+    service = fixer.autoraise
+    # Первое изменение у лота копирует в него общие настройки; дальше лот независим.
+    target = service.cfg.ensure_lot(item_id) if item_id else service.cfg
+    setattr(target, attr, value)
     _save(fixer)
     if key in ("int", "nint"):
-        fixer.autoraise.reset_interval_clock()
+        service.reset_interval_clock(item_id)
     if key in ("pos", "npos", "chk"):
-        fixer.autoraise.state["last_check"] = 0  # новое значение — проверим места сразу
-    logger.info("[autoraise] {} = {}", attr, value)
-    text, markup = build_screen(fixer)
+        service.force_check(item_id)  # новое значение — проверим места сразу
+    logger.info("[autoraise] {}{} = {}", f"лот {item_id}: " if item_id else "", attr, value)
+    if item_id:
+        text, markup = build_lot_screen(fixer, item_id, _lot_back.get((message.from_user.id, item_id)))
+    else:
+        text, markup = build_screen(fixer)
     await show_in_panel(message, state, text, markup)
     await state.clear()
 
@@ -394,7 +488,7 @@ async def cb_lots(query: CallbackQuery, fixer) -> None:
         return
     _lots_cache[query.from_user.id] = lots
     text, markup = build_lots_screen(l10n, lots, fixer.settings.autoraise.items, page,
-                                     fixer.autoraise.state["names"])
+                                     fixer.autoraise.state["names"], own=fixer.settings.autoraise.lots)
     await safe_edit(query.message, text, markup)
 
 
@@ -410,7 +504,7 @@ async def cb_toggle_lot(query: CallbackQuery, fixer) -> None:
         return
     fixer.autoraise.set_marked(item_id, lot[1] if lot else None, on)
     if on:
-        fixer.autoraise.state["last_check"] = 0
+        fixer.autoraise.force_check(item_id)
     _save(fixer)
     await _answer(query)
     # Остаёмся на той же странице списка.
@@ -419,8 +513,145 @@ async def cb_toggle_lot(query: CallbackQuery, fixer) -> None:
     ids = [x[0] for x in premium]
     if item_id in ids:
         marked_page = ids.index(item_id) // LOTS_PER_PAGE
-    text, markup = build_lots_screen(fixer.l10n, lots, cfg.items, marked_page, fixer.autoraise.state["names"])
+    text, markup = build_lots_screen(fixer.l10n, lots, cfg.items, marked_page, fixer.autoraise.state["names"],
+                                     own=cfg.lots)
     await safe_edit(query.message, text, markup)
 
 
-__all__ = ["router", "build_screen", "build_lots_screen", "parse_value"]
+# ----------------------------------------------------------------------
+# Обработчики экрана лота (callback_data: ul:<действие>:…:<ID лота>)
+# ----------------------------------------------------------------------
+
+async def _fetch_lot_info(fixer, item_id: str) -> None:
+    """Название лота, премиум ли он и в продаже ли — с Playerok (один запрос)."""
+    if fixer.account is None or not getattr(fixer, "playerok_connected", False):
+        return
+    try:
+        item = await fixer.autoraise._get_item(item_id)
+    except Exception as exc:
+        logger.warning("[autoraise] Лот {} не загрузился: {}", item_id, exc)
+        return
+    if item is None:
+        _lot_info.pop(item_id, None)
+        return
+    _lot_info[item_id] = (item.name or item_id, _is_premium(item), _is_active(item))
+    if item.name:
+        fixer.autoraise.state["names"][item_id] = item.name
+
+
+async def _show_lot(query: CallbackQuery, fixer, item_id: str) -> None:
+    back = _lot_back.get((query.from_user.id, item_id))
+    text, markup = build_lot_screen(fixer, item_id, back)
+    await safe_edit(query.message, text, markup)
+
+
+@router.callback_query(F.data.startswith("ul:v:") | F.data.startswith("ul:w:") | F.data.startswith("ul:s:"))
+async def cb_lot_open(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    """`ul:v:<ID>` — из карточки товара, `ul:w:<стр>:<ID>` — из списка лотов, `ul:s:<ID>` — показать
+    снова (отмена ввода): «Назад» при этом не меняется и лот заново не запрашивается."""
+    await state.clear()
+    parts = query.data.split(":")
+    action = parts[1]
+    uid = query.from_user.id
+    if action == "w":
+        item_id = ":".join(parts[3:])
+        _lot_back[(uid, item_id)] = f"up:l:{parts[2]}"
+    else:
+        item_id = ":".join(parts[2:])
+        if action == "v":
+            _lot_back[(uid, item_id)] = f"it:v:{item_id}"
+    await _answer(query)
+    if action != "s":
+        await _fetch_lot_info(fixer, item_id)
+    await _show_lot(query, fixer, item_id)
+
+
+@router.callback_query(F.data.startswith("ul:on:"))
+async def cb_lot_toggle(query: CallbackQuery, fixer) -> None:
+    """Включить / выключить автоподнятие этого лота (отметка, как «✅» в списке лотов)."""
+    item_id = query.data.split(":", 2)[2]
+    service = fixer.autoraise
+    if item_id in service.cfg.items:
+        service.set_marked(item_id, None, False)
+    else:
+        if item_id not in _lot_info:
+            await _fetch_lot_info(fixer, item_id)
+        info = _lot_info.get(item_id)
+        if info is None:
+            await _answer(query, fixer.l10n("ul_lot_gone"), alert=True)
+            return
+        if not (info[1] and info[2]):
+            await _answer(query, fixer.l10n("up_lot_not_premium"), alert=True)
+            await _show_lot(query, fixer, item_id)
+            return
+        service.set_marked(item_id, info[0], True)
+        service.force_check(item_id)
+    _save(fixer)
+    await _answer(query)
+    await _show_lot(query, fixer, item_id)
+
+
+@router.callback_query(F.data.startswith("ul:mode:"))
+async def cb_lot_mode(query: CallbackQuery, fixer) -> None:
+    item_id = query.data.split(":", 2)[2]
+    service = fixer.autoraise
+    lot = service.cfg.ensure_lot(item_id)
+    lot.mode = "interval" if lot.mode == "position" else "position"
+    _save(fixer)
+    if lot.mode == "interval":
+        service.reset_interval_clock(item_id)
+    else:
+        service.force_check(item_id)
+    await _answer(query)
+    await _show_lot(query, fixer, item_id)
+
+
+@router.callback_query(F.data.startswith("ul:night:"))
+async def cb_lot_night(query: CallbackQuery, fixer) -> None:
+    item_id = query.data.split(":", 2)[2]
+    lot = fixer.autoraise.cfg.ensure_lot(item_id)
+    lot.night_enabled = not lot.night_enabled
+    _save(fixer)
+    await _answer(query)
+    await _show_lot(query, fixer, item_id)
+
+
+@router.callback_query(F.data.startswith("ul:streak:"))
+async def cb_lot_streak(query: CallbackQuery, fixer) -> None:
+    item_id = query.data.split(":", 2)[2]
+    lot = fixer.autoraise.cfg.ensure_lot(item_id)
+    lot.streak = lot.streak % 3 + 1
+    _save(fixer)
+    await _answer(query)
+    await _show_lot(query, fixer, item_id)
+
+
+@router.callback_query(F.data.startswith("ul:drop:"))
+async def cb_lot_drop(query: CallbackQuery, fixer) -> None:
+    """«↩️ Вернуть общие настройки»: собственные настройки лота удаляются."""
+    item_id = query.data.split(":", 2)[2]
+    service = fixer.autoraise
+    service.cfg.drop_lot(item_id)
+    _save(fixer)
+    service.force_check(item_id)
+    service.state["positions"].get(item_id, {}).pop("interval_at", None)
+    service.save()
+    await _answer(query, fixer.l10n("ul_dropped"))
+    await _show_lot(query, fixer, item_id)
+
+
+@router.callback_query(F.data.startswith("ul:in:"))
+async def cb_lot_input(query: CallbackQuery, fixer, state: FSMContext) -> None:
+    _, _, key, item_id = query.data.split(":", 3)
+    if key not in FIELDS:
+        await _answer(query)
+        return
+    await state.set_state(RaiseInput.value)
+    await state.update_data(field=key, item_id=item_id)
+    await remember_panel(state, query.message)
+    await _answer(query)
+    text, markup = _input_screen(fixer.l10n, key, fixer, item_id)
+    await safe_edit(query.message, text, markup)
+
+
+__all__ = ["router", "build_screen", "build_lot_screen", "build_lots_screen", "parse_value"]

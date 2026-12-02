@@ -1665,12 +1665,14 @@ class Notifier:
             budget=self._raise_budget(total, limit, kind),
         ), reply_markup=close_keyboard(l10n))
 
-    async def notify_raise_limit(self, *, spent, limit, kind, until) -> None:
+    async def notify_raise_limit(self, *, spent, limit, kind, until, item=None) -> None:
+        """Лимит исчерпан: общий (`item` не указан) или собственный лимит лота `item`."""
         if not self._toggles.insufficient_balance:
             return
         l10n = self.fixer.l10n
         await self._send_all(l10n(
             "notif_raise_limit",
+            scope=l10n("raise_limit_scope_lot", item=_esc(item)) if item else "",
             budget=self._raise_budget(spent, limit, kind),
             until=_esc(until),
         ), reply_markup=close_keyboard(l10n))

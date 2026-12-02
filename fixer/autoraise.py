@@ -18,6 +18,12 @@
 лимита. Кроме лимита, бот не тратит последние `min_balance_reserve` ₽ баланса.
 Время — часовой пояс продавца (`[digest] timezone`).
 
+У каждого лота могут быть свои настройки (`[autoraise.lots."<ID>"]`, кнопка «🤖 Автоподнятие»
+в карточке товара): режим, место, интервал, кулдаун, серия проверок, частота проверки, ночной
+режим и лимит трат считаются по ним. Лоты без своих настроек работают по общим. Общий лимит
+трат (`[autoraise] day_limit` / `night_limit`) и общий неснижаемый остаток — потолок на все
+лоты сразу: лот поднимается, только если проходят и его собственный лимит, и общий.
+
 Состояние (траты, время поднятий, серии проверок, места) — в `storage/autoraise.json`,
 поэтому лимит и кулдаун переживают перезапуск.
 """
@@ -151,6 +157,7 @@ class AutoRaise:
         data.setdefault("last_check", 0.0)
         data.setdefault("last_interval_run", 0.0)
         data.setdefault("limit_notified", "")
+        data.setdefault("limit_notified_lots", {})  # item_id → ключ окна, о котором уже сообщили
         data.setdefault("balance_notified", 0.0)
         return data
 
@@ -187,23 +194,86 @@ class AutoRaise:
         tz = seller_tz(self.fixer.settings)
         return dt.replace(tzinfo=tz).timestamp() if tz else dt.timestamp()
 
-    def spent_in(self, window: Window) -> int:
+    def spent_in(self, window: Window, item_id: str | None = None) -> int:
+        """Траты с начала окна: на все лоты или (с `item_id`) только на один."""
         start = self._ts(window.start)
-        return sum(int(s[1]) for s in self.state["spends"] if s[0] >= start)
+        return sum(int(s[1]) for s in self.state["spends"]
+                   if s[0] >= start and (item_id is None or (len(s) > 2 and s[2] == item_id)))
 
     def window(self) -> Window:
         return current_window(self.cfg, self.now())
 
-    def reset_interval_clock(self) -> None:
-        """Отсчёт режима «по интервалу» — с этого момента (включение / смена режима)."""
-        self.state["last_interval_run"] = time.time()
+    # --- настройки лота ---
+
+    def has_own(self, item_id: str) -> bool:
+        return item_id in self.cfg.lots
+
+    def params(self, item_id: str):
+        """Настройки, по которым работает лот: свои, а если их нет — общие."""
+        return self.cfg.for_lot(item_id)
+
+    def window_for(self, item_id: str) -> Window:
+        return current_window(self.params(item_id), self.now())
+
+    def _entry(self, item_id: str) -> dict:
+        return self.state["positions"].setdefault(item_id, {"streak": 0})
+
+    # --- таймеры (у каждого лота свои; без своих — общие, как раньше) ---
+
+    def _scan_at(self, item_id: str) -> float:
+        entry = self.state["positions"].get(item_id, {})
+        if "scan_at" in entry:
+            return entry["scan_at"] or 0
+        return 0 if self.has_own(item_id) else (self.state["last_check"] or 0)
+
+    def _interval_at(self, item_id: str) -> float:
+        last = self.state["positions"].get(item_id, {}).get("interval_at")
+        if last:
+            return last
+        return 0 if self.has_own(item_id) else (self.state["last_interval_run"] or 0)
+
+    def force_check(self, item_id: str | None = None) -> None:
+        """Проверить места сразу: у одного лота или у всех (новое значение — новая проверка)."""
+        # Без `item_id` — только лоты на общих настройках: у остальных свои, их общее не касается.
+        ids = [item_id] if item_id else [i for i in self.cfg.items if not self.has_own(i)]
+        for one in ids:
+            self._entry(one)["scan_at"] = 0
+        if item_id is None:
+            self.state["last_check"] = 0
+
+    def reset_interval_clock(self, item_id: str | None = None) -> None:
+        """Отсчёт режима «по интервалу» — с этого момента (включение / смена режима).
+
+        С `item_id` — только у этого лота; без — общий отсчёт для лотов без своих настроек."""
+        now_ts = time.time()
+        if item_id is not None:
+            self._entry(item_id)["interval_at"] = now_ts
+        else:
+            self.state["last_interval_run"] = now_ts
+            for one, entry in self.state["positions"].items():
+                if not self.has_own(one):
+                    entry.pop("interval_at", None)
         self.save()
 
-    def next_interval_run(self) -> datetime.datetime | None:
-        last = self.state.get("last_interval_run") or 0
+    def restart_clocks(self) -> None:
+        """Модуль включили: отсчёт «по интервалу» у всех лотов — с этого момента, а не со
+        времени последнего поднятия (иначе лот поднимется сразу после включения)."""
+        now_ts = time.time()
+        self.state["last_interval_run"] = now_ts
+        for item_id in self.cfg.items:
+            entry = self._entry(item_id)
+            if self.has_own(item_id):
+                entry["interval_at"] = now_ts
+            else:
+                entry.pop("interval_at", None)
+        self.save()
+
+    def next_interval_run(self, item_id: str | None = None) -> datetime.datetime | None:
+        last = self._interval_at(item_id) if item_id else (self.state.get("last_interval_run") or 0)
         if not last:
             return None
-        return self.local(last + current_interval(self.cfg, self.now()))
+        params = self.params(item_id) if item_id else self.cfg
+        return self.local(last + current_interval(params, self.now()))
 
     def set_marked(self, item_id: str, name: str | None, on: bool) -> None:
         items = list(self.cfg.items)
@@ -237,15 +307,24 @@ class AutoRaise:
         self._busy = True
         try:
             now_ts = time.time()
-            if self.cfg.mode == "position":
-                if now_ts - (self.state["last_check"] or 0) >= self.cfg.check_interval:
-                    await self.check_positions()
-            else:
-                last = self.state["last_interval_run"] or 0
+            now = self.now()
+            scan: list[str] = []
+            due: list[str] = []
+            for item_id in list(self.cfg.items):
+                params = self.params(item_id)
+                if params.mode == "position":
+                    if now_ts - self._scan_at(item_id) >= params.check_interval:
+                        scan.append(item_id)
+                    continue
+                last = self._interval_at(item_id)
                 if not last:
-                    self.reset_interval_clock()
-                elif now_ts - last >= current_interval(self.cfg, self.now()):
-                    await self.raise_by_interval()
+                    self.reset_interval_clock(item_id if self.has_own(item_id) else None)
+                elif now_ts - last >= current_interval(params, now):
+                    due.append(item_id)
+            if scan:
+                await self.check_positions(scan)
+            if due:
+                await self.raise_by_interval(due)
         finally:
             self._busy = False
 
@@ -283,16 +362,22 @@ class AutoRaise:
         logger.info("[autoraise] Места обновлены по кнопке: {}", summary)
         self.save()
 
-    async def check_positions(self) -> None:
+    async def check_positions(self, only: list[str] | None = None) -> None:
+        """Проверка мест: у `only` или у всех отмеченных лотов в режиме «по позиции»."""
         cfg = self.cfg
         now = self.now()
-        target = target_position(cfg, now)
-        self.state["last_check"] = time.time()
-        for index, item_id in enumerate(list(cfg.items)):
+        ids = list(only) if only is not None else [i for i in cfg.items if self.params(i).mode == "position"]
+        if any(not self.has_own(i) for i in ids):
+            # Общий отсчёт — только для лотов на общих настройках. Проверки лотов со своими
+            # настройками его не сдвигают, иначе лот без `scan_at` (старое состояние) ждал бы вечно.
+            self.state["last_check"] = time.time()
+        for index, item_id in enumerate(ids):
             if index:
                 await asyncio.sleep(REQUEST_GAP)
-            entry = self.state["positions"].setdefault(item_id, {"streak": 0})
-            entry["checked_at"] = time.time()
+            params = self.params(item_id)
+            target = target_position(params, now)
+            entry = self._entry(item_id)
+            entry["checked_at"] = entry["scan_at"] = time.time()
             try:
                 item = await self._get_item(item_id)
             except Exception as exc:
@@ -316,23 +401,28 @@ class AutoRaise:
                 entry["streak"] = 0
                 continue
             entry["streak"] = entry.get("streak", 0) + 1 if pos > target else 0
-            if entry["streak"] < cfg.streak:
+            if entry["streak"] < params.streak:
                 continue
             last = self.state["last_raised"].get(item_id, 0)
-            if time.time() - last < cfg.cooldown:
+            if time.time() - last < params.cooldown:
                 continue
             if await self.raise_item(item, before=pos):
                 entry.update(streak=0, pos=1)
         summary = ", ".join(f"«{(e.get('name') or i)[:30]}» {e.get('pos') or e.get('note') or '?'}"
-                            for i, e in ((i, self.state['positions'].get(i, {})) for i in cfg.items))
-        logger.debug("[autoraise] Проверка мест (держать в топ-{}): {}", target, summary)
+                            for i, e in ((i, self.state['positions'].get(i, {})) for i in ids))
+        logger.debug("[autoraise] Проверка мест ({}): {}", ", ".join(
+            f"{(self.state['names'].get(i) or i[:8])[:20]} → топ-{target_position(self.params(i), now)}"
+            for i in ids), summary)
         self.save()
 
-    async def raise_by_interval(self) -> None:
-        self.state["last_interval_run"] = time.time()
-        for index, item_id in enumerate(list(self.cfg.items)):
+    async def raise_by_interval(self, only: list[str] | None = None) -> None:
+        """Поднятие по интервалу: `only` или все отмеченные лоты в режиме «по интервалу»."""
+        ids = list(only) if only is not None else [i for i in self.cfg.items
+                                                   if self.params(i).mode == "interval"]
+        for index, item_id in enumerate(ids):
             if index:
                 await asyncio.sleep(REQUEST_GAP)
+            self._entry(item_id)["interval_at"] = time.time()
             try:
                 item = await self._get_item(item_id)
             except Exception as exc:
@@ -361,24 +451,45 @@ class AutoRaise:
             return False
         price = int(getattr(status, "price", 0) or 0)
 
-        window = self.window()
-        spent = self.spent_in(window)
-        if window.limit and spent + price > window.limit:
-            key = f"{window.kind}:{window.start:%Y-%m-%d %H:%M}"
+        params = self.params(item.id)
+        own = self.has_own(item.id)
+        now = self.now()
+        # Общий лимит — потолок на все лоты; у лота со своими настройками есть ещё и свой.
+        g_window = current_window(self.cfg, now)
+        g_spent = self.spent_in(g_window)
+        if g_window.limit and g_spent + price > g_window.limit:
+            key = f"{g_window.kind}:{g_window.start:%Y-%m-%d %H:%M}"
             if self.state["limit_notified"] != key:
                 self.state["limit_notified"] = key
                 self.save()
-                logger.info("[autoraise] Лимит {} исчерпан: {} из {} ₽", window.kind, spent, window.limit)
+                logger.info("[autoraise] Общий лимит {} исчерпан: {} из {} ₽", g_window.kind, g_spent, g_window.limit)
                 if notifier is not None:
-                    await notifier.notify_raise_limit(spent=spent, limit=window.limit, kind=window.kind,
-                                                      until=window.end.strftime("%H:%M"))
+                    await notifier.notify_raise_limit(spent=g_spent, limit=g_window.limit, kind=g_window.kind,
+                                                      until=g_window.end.strftime("%H:%M"))
             return False
+        if own:
+            window = current_window(params, now)
+            spent = self.spent_in(window, item.id)
+            if window.limit and spent + price > window.limit:
+                key = f"{window.kind}:{window.start:%Y-%m-%d %H:%M}"
+                if self.state["limit_notified_lots"].get(item.id) != key:
+                    self.state["limit_notified_lots"][item.id] = key
+                    self.save()
+                    logger.info("[autoraise] Лимит лота «{}» ({}) исчерпан: {} из {} ₽",
+                                name, window.kind, spent, window.limit)
+                    if notifier is not None:
+                        await notifier.notify_raise_limit(spent=spent, limit=window.limit, kind=window.kind,
+                                                          until=window.end.strftime("%H:%M"), item=name)
+                return False
+        else:
+            window, spent = g_window, g_spent
 
         with suppress(Exception):
             await asyncio.to_thread(account.get_balance)
         balance = getattr(getattr(account, "profile", None), "balance", None)
         available = getattr(balance, "available", None)
-        if available is not None and available - self.cfg.min_balance_reserve < price:
+        reserve = max(self.cfg.min_balance_reserve, params.min_balance_reserve)
+        if available is not None and available - reserve < price:
             if time.time() - (self.state["balance_notified"] or 0) > 3600:
                 self.state["balance_notified"] = time.time()
                 self.save()

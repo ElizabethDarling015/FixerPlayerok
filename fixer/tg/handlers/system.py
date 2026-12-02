@@ -584,6 +584,7 @@ async def cb_test_item_raised(query: CallbackQuery, fixer) -> None:
 async def cb_test_raise_limit(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
     text = l10n("notif_raise_limit",
+                scope="",
                 budget=l10n("raise_budget_limit", window=l10n("raise_window_day"), total="294", limit="300"),
                 until="23:00")
     await _show_sample(query, fixer, "test:raise_limit", text)

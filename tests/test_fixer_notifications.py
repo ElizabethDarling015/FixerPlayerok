@@ -131,3 +131,11 @@ async def test_send_failure_to_one_admin_does_not_break_others():
     bot.send_message = flaky
     await notifier.notify_error("boom")
     assert [chat_id for chat_id, _ in bot.sent] == [2]
+
+
+async def test_raise_limit_notification_names_the_lot_only_for_lot_limit():
+    notifier, fixer, bot = make_notifier(admin_ids={1})
+    await notifier.notify_raise_limit(spent=13, limit=20, kind="all", until="00:00", item="Лот <a>")
+    assert "Лимит автоподнятия исчерпан" in bot.sent[-1][1] and "Лот &lt;a&gt;" in bot.sent[-1][1]
+    await notifier.notify_raise_limit(spent=13, limit=20, kind="all", until="00:00")
+    assert "Лот:" not in bot.sent[-1][1] and "{scope}" not in bot.sent[-1][1]
