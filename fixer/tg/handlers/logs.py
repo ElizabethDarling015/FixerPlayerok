@@ -27,6 +27,8 @@ from .common import nav_row, safe_edit
 router = Router(name="logs")
 
 SEPARATOR = "━━━━━━━━━━━━━━━━━━━"
+#: Стоимость одной записи на экране: сам текст + полоса-разделитель с переводами строк вокруг.
+GAP = len(SEPARATOR) + 2
 #: Сколько символов записей помещаем в сообщение (лимит Telegram 4096, с запасом на шапку и HTML).
 BODY_LIMIT = 3300
 MESSAGE_LIMIT = 300
@@ -57,7 +59,7 @@ def render_entry(e: lr.Entry, with_date: bool) -> str:
     when = e.time.strftime("%d.%m %H:%M:%S" if with_date else "%H:%M:%S")
     short = e.name.rsplit(".", 1)[-1]
     msg = e.message if len(e.message) <= MESSAGE_LIMIT else e.message[:MESSAGE_LIMIT - 1] + "…"
-    text = f"<code>{when}</code> {lr.LEVEL_ICON.get(e.level, '•')} <b>{html.escape(short)}</b> {html.escape(msg)}"
+    text = f"<b>{when}</b> {lr.LEVEL_ICON.get(e.level, '•')} <b>{html.escape(short)}</b> {html.escape(msg)}"
     tail = next((line.strip() for line in reversed(e.extra) if line.strip()), None)
     if tail and tail != e.message:
         tail = tail if len(tail) <= 150 else tail[:149] + "…"
@@ -66,13 +68,17 @@ def render_entry(e: lr.Entry, with_date: bool) -> str:
 
 
 def paginate(rendered: list[str], budget: int = BODY_LIMIT) -> list[tuple[int, int]]:
-    """Страницы с конца (страница 0 — самые свежие): список (начало, конец) по индексам."""
+    """Страницы с конца (страница 0 — самые свежие): список (начало, конец) по индексам.
+
+    Записи на экране разделяются полосой SEPARATOR, поэтому каждая запись стоит
+    GAP символов (текст + разделитель) — иначе страница может вылезти за лимит сообщения.
+    """
     pages: list[tuple[int, int]] = []
     end = len(rendered)
     while end > 0:
         size, start = 0, end
-        while start > 0 and (size + len(rendered[start - 1]) + 1 <= budget or start == end):
-            size += len(rendered[start - 1]) + 1
+        while start > 0 and (size + len(rendered[start - 1]) + GAP <= budget or start == end):
+            size += len(rendered[start - 1]) + GAP
             start -= 1
         pages.append((start, end))
         end = start
@@ -88,7 +94,7 @@ def build_logs_screen(l10n, entries: list[lr.Entry], level: str, period: str, se
     start, end = pages[page]
 
     head = l10n("lg_title", level=l10n(_LEVEL_KEYS[level]))
-    body = "\n".join(rendered[start:end]) if rendered else l10n("lg_empty")
+    body = f"\n{SEPARATOR}\n".join(rendered[start:end]) if rendered else l10n("lg_empty")
     footer = l10n("lg_footer", shown=end - start, total=len(entries), page=page + 1, pages=len(pages),
                   size=f"{size_bytes / 1024 / 1024:.1f}")
     text = "\n".join([head, SEPARATOR, body, SEPARATOR, footer])

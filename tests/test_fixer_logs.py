@@ -49,10 +49,12 @@ def test_screen_text_and_buttons():
     es = lr.apply_filters(entries(), "a", "0", "all", NOW)
     text, markup = logs.build_logs_screen(l10n, es, "a", "0", "all", 0, 3_500_000)
     assert "\n\n━" not in text
-    assert "</code> ❌ <b>notifications</b> Не удалось" in text
+    assert "</b> ❌ <b>notifications</b> Не удалось" in text
+    # Записи разделены полосой, время каждой записи — жирным (не моноширинным).
+    assert f"\n{logs.SEPARATOR}\n<b>22.10 14:10:00</b>" in text
     old = lr.Entry(datetime.datetime(2020, 1, 2, 3, 4, 5), "INFO", "fixer.core", 1, "x")
-    assert logs.render_entry(old, True).startswith("<code>02.01 03:04:05</code>")  # не сегодня — с датой
-    assert logs.render_entry(old, False).startswith("<code>03:04:05</code>")
+    assert logs.render_entry(old, True).startswith("<b>02.01 03:04:05</b>")  # не сегодня — с датой
+    assert logs.render_entry(old, False).startswith("<b>03:04:05</b>")
     assert "↳ <i>RuntimeError: chat not found</i>" in text
     assert "запрос items &lt;b&gt;" in text  # HTML экранирован
     assert "Показано 5 из 5 · стр. 1/1 · файл 3.3 МБ" in text
