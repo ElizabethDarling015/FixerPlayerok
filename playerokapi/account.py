@@ -117,6 +117,9 @@ class Account:
         #: Оба запроса ставят аккаунту статус «в сети», поэтому без «вечного онлайна» баланс
         #: обновляется редко, и интерфейс показывает его возраст.
         self.balance_updated_at: float | None = None
+        #: Последний APQ-фолбэк (операция, время): сайт не принял хеш persisted-запроса, и
+        #: запрос ушёл полным текстом. Смотрит token_watchdog — алерт «обнови хеши».
+        self.last_persisted_fallback: tuple[str, float] | None = None
 
     # ------------------------------------------------------------------
     # Низкоуровневая отправка запросов
@@ -297,6 +300,7 @@ class Account:
                 "[%s] Хэш persisted-запроса не распознан — повторяю POST с полным текстом (APQ)",
                 operation_name,
             )
+            self.last_persisted_fallback = (operation_name, time.time())
             response = self.request(
                 "post",
                 payload={

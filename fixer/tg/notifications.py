@@ -370,6 +370,14 @@ def playerok_lost_keyboard(l10n) -> InlineKeyboardMarkup:
     ])
 
 
+def token_update_keyboard(l10n) -> InlineKeyboardMarkup:
+    """«🔑 Токен просрочен»: ввести новый токен (следующим сообщением) или закрыть."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=l10n("token_btn_update"), callback_data="tok:update")],
+        [InlineKeyboardButton(text=l10n("btn_close"), callback_data="close")],
+    ])
+
+
 #: Больше 10 фото Telegram в одном альбоме не принимает.
 ALBUM_LIMIT = 10
 #: Лимит подписи к фото в Telegram.
@@ -1640,6 +1648,26 @@ class Notifier:
                 continue
             self._sent_messages.setdefault(sent.chat.id, []).append((sent.message_id, time.time()))
             self._save_history()
+
+    # ------------------------------------------------------------------
+    # Токен и системные предупреждения (см. fixer/token_watchdog.py)
+    # ------------------------------------------------------------------
+
+    async def notify_token_dead(self, since: str) -> list[tuple[int, int]]:
+        """«🔑 Токен просрочен, бот слеп с HH:MM» — с кнопкой ввода нового токена."""
+        l10n = self.fixer.l10n
+        return await self._send_all(l10n("notif_token_dead", since=since),
+                                    reply_markup=token_update_keyboard(l10n))
+
+    async def notify_token_restored(self, downtime: str) -> None:
+        """«✅ Токен жив, простой длился N» — после восстановления авторизации."""
+        l10n = self.fixer.l10n
+        await self._send_all(l10n("notif_token_restored", downtime=downtime),
+                             reply_markup=close_keyboard(l10n))
+
+    async def notify_warning(self, text: str) -> list[tuple[int, int]]:
+        """Разовое системное предупреждение (аномалия витрины, дубли бота, хеши API)."""
+        return await self._send_all(text, reply_markup=close_keyboard(l10n))
 
     # ------------------------------------------------------------------
     # Автоподнятие (fixer/autoraise.py)

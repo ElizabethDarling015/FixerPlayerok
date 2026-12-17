@@ -28,6 +28,7 @@ import contextlib
 import datetime
 import json
 import os
+import time
 
 from loguru import logger
 
@@ -37,7 +38,7 @@ from .. import stocks
 from ..autodelivery_binding import normalize_name
 from ..sales_stats import _parse_dt, seller_tz
 from ..settings import STORAGE_DIR
-from ..storefront import ACTIVE_STATUSES, fetch_items
+from ..storefront import ACTIVE_STATUSES, fetch_items, status_name
 from ..tg import reactions
 from .base import BaseModule
 
@@ -53,6 +54,14 @@ RECHECK_DELAYS = (60.0, 120.0, 420.0, 1200.0)
 EXPIRED_INTERVAL = 6 * 3600
 EXPIRED_FIRST_DELAY = 60.0
 EXPIRED_SEEN_FILE = os.path.join(STORAGE_DIR, "expired_seen.json")
+#: Защита от «мусорного» ответа сервера (16.12.2026 сайт под деплоем вернул под запрос
+#: EXPIRED лоты в чужих статусах, и бот разослал ложные «⌛ Лот снят»):
+#: 1) уведомляем только лоты, чей фактический статус — EXPIRED;
+#: 2) если снятых стало на `EXPIRED_JUMP_THRESHOLD` и больше, чем в прошлый раз, —
+#:    seen-файл не трогаем и ждём второй подтверждающий проход.
+EXPIRED_JUMP_THRESHOLD = 5
+#: Как часто можно присылать «странный ответ сервера» по витрине, с.
+EXPIRED_ANOMALY_REPEAT = 24 * 3600
 #: Напоминание «снимут через сутки»: за сколько до снятия, как часто смотреть сроки, где помнить.
 #: Сроки смотрятся раз в сутки; на каждый лот, который снимут до следующего просмотра + сутки,
 #: ставится будильник ровно за `EXPIRING_LEAD` до снятия.
@@ -89,6 +98,10 @@ class ShowcaseModule(BaseModule):
         self._checked_deals: set[str] = set()
         #: Лоты с заведённым будильником «снимут через сутки»: id → срок выставления.
         self._scheduled: dict[str, str] = {}
+        #: Снятые лоты «под подозрением» (резкий скачок) — ждём второго подтверждающего прохода.
+        self._pending_expired: set[str] | None = None
+        #: Когда в последний раз слали «странный ответ сервера» (time.time()).
+        self._last_anomaly_at = 0.0
 
     @property
     def enabled(self) -> bool:  # всегда включён
@@ -234,15 +247,47 @@ class ShowcaseModule(BaseModule):
         if account is None or not getattr(self.fixer, "playerok_connected", True):
             return []
         expired = await asyncio.to_thread(fetch_items, account, [ItemStatuses.EXPIRED])
-        current = {item.id for item in expired if getattr(item, "id", None)}
+        # Уведомляем только про настоящий EXPIRED: сервер мог вернуть под этот фильтр лоты
+        # в чужих статусах (мусорный ответ/деплой) — по ним «снят» слать нельзя.
+        really = [item for item in expired if status_name(item) == "EXPIRED"]
+        aliens = [item for item in expired if getattr(item, "id", None)
+                  and status_name(item) != "EXPIRED"]
+        current = {item.id for item in really if getattr(item, "id", None)}
         seen = self._load_seen()
+        if seen is not None and len(current) - len(seen) >= EXPIRED_JUMP_THRESHOLD:
+            # Резкий скачок снятых: seen-файл не трогаем (иначе не пришло бы уведомление,
+            # если лот выставят и он истечёт снова) и ждём второго подтверждающего прохода.
+            if self._pending_expired is not None and self._pending_expired == current:
+                logger.info("[витрина] Скачок снятых ({} шт.) подтверждён вторым проходом", len(current))
+            else:
+                if self._pending_expired != current:
+                    logger.warning("[витрина] Снятых стало {} вместо {} — жду второго прохода",
+                                   len(current), len(seen))
+                    notifier = self.fixer.notifier
+                    if notifier is not None:
+                        with contextlib.suppress(Exception):
+                            await notifier.notify_warning(self.fixer.l10n(
+                                "notif_expired_jump", old=len(seen), new=len(current)))
+                self._pending_expired = current
+                return []
+        self._pending_expired = None
         # Запоминаем только то, что истёкло сейчас: лот, который выставили и он истёк снова,
         # придёт уведомлением ещё раз.
         self._save_seen(current)
         if seen is None:  # первый запуск — старые истёкшие не присылаем
             return []
-        fresh = [item for item in expired if item.id not in seen]
+        fresh = [item for item in really if item.id not in seen]
+        alien_fresh = [item for item in aliens if item.id not in seen]
         notifier = self.fixer.notifier
+        if alien_fresh and notifier is not None \
+                and time.time() - self._last_anomaly_at >= EXPIRED_ANOMALY_REPEAT:
+            self._last_anomaly_at = time.time()
+            statuses = ", ".join(sorted({status_name(item) or "?" for item in alien_fresh}))
+            logger.warning("[витрина] Под запрос EXPIRED пришло {} лотов в чужих статусах ({}) — "
+                           "уведомления по ним не сланы", len(alien_fresh), statuses)
+            with contextlib.suppress(Exception):
+                await notifier.notify_warning(self.fixer.l10n(
+                    "notif_showcase_anomaly", count=len(alien_fresh), statuses=statuses))
         if notifier is not None:
             for item in fresh:
                 with contextlib.suppress(Exception):

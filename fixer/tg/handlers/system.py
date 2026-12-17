@@ -118,6 +118,8 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_started", "test:started"),
         ("test_playerok_unavailable", "test:playerok_unavailable"),
         ("test_playerok_lost", "test:playerok_lost"),
+        ("test_token_dead", "test:token_dead"),
+        ("test_token_restored", "test:token_restored"),
     ],
 ]
 
@@ -855,3 +857,18 @@ async def cb_test_playerok_lost(query: CallbackQuery, fixer) -> None:
     text = (l10n("notif_playerok_lost")
             + "\n\n" + l10n("test_playerok_then") + "\n\n" + l10n("notif_playerok_restored"))
     await _show_sample(query, fixer, "test:playerok_lost", text)
+
+
+@router.callback_query(F.data == "test:token_dead")
+async def cb_test_token_dead(query: CallbackQuery, fixer) -> None:
+    """Образец: токен просрочен, бот слеп."""
+    l10n = fixer.l10n
+    await _show_sample(query, fixer, "test:token_dead", l10n("notif_token_dead", since="16:40"))
+
+
+@router.callback_query(F.data == "test:token_restored")
+async def cb_test_token_restored(query: CallbackQuery, fixer) -> None:
+    """Образец: токен ожил, простой измерен."""
+    l10n = fixer.l10n
+    await _show_sample(query, fixer, "test:token_restored",
+                       l10n("notif_token_restored", downtime="2 ч 15 мин"))

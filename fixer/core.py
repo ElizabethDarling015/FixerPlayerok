@@ -142,6 +142,12 @@ class Fixer:
         from .playerok_link import PlayerokLink
         self.playerok_link = PlayerokLink(self)
 
+        # Сторож токена: алерт «🔑 Токен просрочен» и «сайт не принял хеш» (см. token_watchdog.py)
+        from .token_watchdog import TokenWatchdog
+        self.token_watchdog = TokenWatchdog(self)
+        #: Чаты, где активен режим ввода токена (см. tg/handlers/token_update.py)
+        self.token_input_mode: set[int] = set()
+
         #: Выставляется `request_restart()`: после остановки main.py перезапустит процесс.
         self.restart_requested = False
 
@@ -422,6 +428,28 @@ class Fixer:
             logger.error("Ошибка отключения от Playerok: {}", exc)
             return {"ok": False, "message": str(exc)}
 
+    async def restart_playerok_connection(self) -> None:
+        """Аккуратно пересобирает Account/Runner с новыми cookies (кнопка «🔑 Обновить токен»).
+
+        Без уведомлений «отключён/подключён»: результат виден по «✅ Токен принят» и
+        «✅ Успешное подключение» от фонового цикла playerok_link."""
+        if self.runner is not None:
+            with contextlib.suppress(Exception):
+                self.runner.stop()
+        if self._runner_thread is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._runner_thread.join, 5.0)
+            self._runner_thread = None
+        if self._consume_task is not None:
+            self._consume_task.cancel()
+            self._consume_task = None
+        self.runner = None
+        self.account = None
+        self._playerok_connected = False
+        self._playerok_connecting = False
+        logger.info("Playerok: переподключаюсь с новым токеном")
+        self.playerok_link.start_reconnect(notify=False)
+
     # ------------------------------------------------------------------
     # Жизненный цикл
     # ------------------------------------------------------------------
@@ -531,6 +559,8 @@ class Fixer:
 
         # Слежение за обрывами связи во время работы (молчит, пока Playerok не подключён).
         self.spawn(self.playerok_link.watch())
+        # Сторож токена: раз в минуту лёгкий запрос viewer — поймать просрочку сразу.
+        self.spawn(self.token_watchdog.run())
 
         if offline_mode:
             logger.info("Статус: {}", "OFFLINE MODE — только Telegram-панель" if startup_error is None
@@ -734,11 +764,35 @@ class Fixer:
                 except Exception:
                     logger.exception("Ошибка при отправке уведомления о событии {}", type(event).__name__)
 
+    @staticmethod
+    def _is_getupdates_conflict(exc: Exception) -> bool:
+        """409 от getUpdates: опрос этого бот-токена уже ведёт другой экземпляр."""
+        if any(base.__name__ == "TelegramConflictError" for base in type(exc).__mro__):
+            return True
+        return "terminated by other getUpdates" in str(exc).lower()
+
     async def _tg_polling(self) -> None:
         """Long-polling aiogram (отменяется при остановке Fixer)."""
-        try:
-            await self.dispatcher.start_polling(self.bot, handle_signals=False)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Polling Telegram-бота упал")
+        conflict_alerted = False
+        while True:
+            try:
+                await self.dispatcher.start_polling(self.bot, handle_signals=False)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not self._is_getupdates_conflict(exc):
+                    logger.exception("Polling Telegram-бота упал")
+                    return
+                # 409: getUpdates уже крутит другой экземпляр с этим же токеном бота.
+                # sendMessage при этом работает — алерт дойдёт.
+                logger.error("Telegram: конфликт getUpdates — похоже, запущен второй Fixer: {}", exc)
+                if not conflict_alerted and self.notifier is not None:
+                    conflict_alerted = True
+                    from .origin import origin_suffix
+                    with contextlib.suppress(Exception):
+                        await self.notifier.notify_warning(
+                            self.l10n("notif_dupe_detected", origin=await origin_suffix(self)))
+                # Панель опрашивать всё равно некому — пробуем снова через 5 минут:
+                # если второй экземпляр остановили, опрос восстановится сам.
+                await asyncio.sleep(300)
