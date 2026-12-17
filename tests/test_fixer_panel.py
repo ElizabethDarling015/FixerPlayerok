@@ -29,7 +29,7 @@ def test_main_menu_contains_status_and_sections():
 
 def test_menu_layout_autodelivery_main_blacklist_settings():
     """Автовыдача — в главном меню рядом с выводом, «Модули» вместо «Плагинов»; ЧС — в «Настройках»
-    на месте автовыдачи, у «Автоподнятия» — заглушка, все ряды по две; «Назад» ведёт куда надо."""
+    на месте автовыдачи, в ряду профиля — «Обновить токен», все ряды по две; «Назад» ведёт куда надо."""
     from fixer.tg.handlers.autodelivery import build_stocks_list
     from fixer.tg.handlers.blacklist_panel import build_blacklist_menu
     from fixer.tg.handlers.system import build_system_menu
@@ -41,7 +41,7 @@ def test_menu_layout_autodelivery_main_blacklist_settings():
     assert "🧩 Модули" in [b.text for row in markup.inline_keyboard for b in row]
     _, markup = build_system_menu(fixer)
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
-    assert rows[0] == ["gl", "bl"] and ["pf", "noop"] in rows
+    assert rows[0] == ["gl", "bl"] and ["pf", "tok:update"] in rows
     assert all(len(row) == 2 for row in rows[:-1]) and "ad" not in sum(rows, [])
     _, markup = build_blacklist_menu(fixer)
     assert [b.callback_data for b in markup.inline_keyboard[-1]] == ["sys", "menu"]

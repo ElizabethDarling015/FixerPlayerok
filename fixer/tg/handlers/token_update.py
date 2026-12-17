@@ -1,9 +1,10 @@
 """Кнопка «🔑 Обновить токен»: следующий текст админа — это токен.
 
-Бот сразу старается удалить присланное сообщение (в личном чате Telegram этого не даёт —
-тогда сообщение остаётся в переписке). Ввод принимается любой: не-токен и токен, который
-не принял сервер, не применяются — бот присылает ошибку и продолжает ждать, отменить можно
-кнопкой. Годный токен сохраняется в main.toml, бот переподключается с ним к Playerok.
+Все стадии живут в одном сообщении: «Обновить токен» (в алерте «Токен просрочен» или
+в меню настроек) редактирует это же сообщение в подсказку ввода, дальше сообщение меняется
+на месте: «проверяю…» → «принят» (или ошибка — и ввод продолжается). Бот сразу старается
+удалить присланное сообщение (в личном чате Telegram этого не даёт — тогда сообщение
+остаётся в переписке). Отмена выводит в том же сообщении кнопку «Закрыть».
 """
 from __future__ import annotations
 
@@ -29,24 +30,51 @@ def cancel_keyboard(l10n) -> InlineKeyboardMarkup:
     ]])
 
 
+def close_keyboard(l10n) -> InlineKeyboardMarkup:
+    """«Закрыть» — удаляет сообщение (обработчик «close» в menu.py)."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=l10n("btn_close"), callback_data="close")
+    ]])
+
+
 def token_input_active(message: Message, fixer) -> bool:
     """Фильтр: в этом чате ждут токен (кнопка «Обновить токен» нажата)."""
     return message.chat.id in getattr(fixer, "token_input_mode", set())
 
 
+async def _flow_edit(fixer, chat, text: str, markup=None) -> None:
+    """Меняет сообщение флоу ввода токена на месте; если оно недоступно (старше 48 часов) —
+    шлёт текст новым сообщением и дальше редактирует уже его."""
+    flow = fixer.token_input_msg.get(chat.id)
+    if flow is not None:
+        with contextlib.suppress(Exception):
+            await flow.edit_text(text, reply_markup=markup)
+            return
+    fixer.token_input_msg[chat.id] = await fixer.bot.send_message(chat.id, text, reply_markup=markup)
+
+
 @router.callback_query(F.data == "tok:update")
 async def cb_token_update(query: CallbackQuery, fixer) -> None:
-    """Ждём токен следующим сообщением из этого чата."""
-    fixer.token_input_mode.add(query.message.chat.id)
-    await query.message.answer(fixer.l10n("token_input_prompt"), reply_markup=cancel_keyboard(fixer.l10n))
+    """Это же сообщение превращаем в подсказку ввода и ждём токен из этого чата."""
+    chat_id = query.message.chat.id
+    fixer.token_input_mode.add(chat_id)
+    markup = cancel_keyboard(fixer.l10n)
+    prompt = fixer.l10n("token_input_prompt")
+    with contextlib.suppress(Exception):
+        await query.message.edit_text(prompt, reply_markup=markup)
+        fixer.token_input_msg[chat_id] = query.message
+    if chat_id not in fixer.token_input_msg:  # сообщение старше 48 ч — Telegram не даёт редактировать
+        fixer.token_input_msg[chat_id] = await fixer.bot.send_message(chat_id, prompt, reply_markup=markup)
     with contextlib.suppress(Exception):
         await query.answer()
 
 
 @router.callback_query(F.data == "tok:cancel")
 async def cb_token_cancel(query: CallbackQuery, fixer) -> None:
-    fixer.token_input_mode.discard(query.message.chat.id)
-    await query.message.edit_text(fixer.l10n("token_input_cancelled"), reply_markup=None)
+    chat_id = query.message.chat.id
+    fixer.token_input_mode.discard(chat_id)
+    fixer.token_input_msg.pop(chat_id, None)
+    await query.message.edit_text(fixer.l10n("token_input_cancelled"), reply_markup=close_keyboard(fixer.l10n))
     with contextlib.suppress(Exception):
         await query.answer()
 
@@ -54,17 +82,19 @@ async def cb_token_cancel(query: CallbackQuery, fixer) -> None:
 @router.message(F.text, ~F.text.startswith("/"), token_input_active)
 async def on_token_message(message: Message, fixer) -> None:
     l10n = fixer.l10n
+    chat = message.chat
     with contextlib.suppress(Exception):
         await message.delete()  # в личном чате Telegram удаления не даёт — остаётся в переписке
     cookies = normalize_cookies(message.text or "")
     if cookies is None:
-        await message.answer(l10n("token_bad_format", reason=l10n("token_not_a_token")))
+        await _flow_edit(fixer, chat, l10n("token_bad_format", reason=l10n("token_not_a_token")),
+                         cancel_keyboard(l10n))
         return  # режим ввода остаётся активным
     problem = check_token(cookies)
     if problem:
-        await message.answer(l10n("token_bad_format", reason=problem))
+        await _flow_edit(fixer, chat, l10n("token_bad_format", reason=problem), cancel_keyboard(l10n))
         return
-    await message.answer(l10n("token_checking"))
+    await _flow_edit(fixer, chat, l10n("token_checking"))
     probe = Account(
         cookies=cookies,
         user_agent=fixer.settings.playerok.user_agent,
@@ -74,10 +104,10 @@ async def on_token_message(message: Message, fixer) -> None:
     try:
         await asyncio.to_thread(probe.get)
     except UnauthorizedError as exc:
-        await message.answer(l10n("token_rejected", reason=str(exc)))
+        await _flow_edit(fixer, chat, l10n("token_rejected", reason=str(exc)), cancel_keyboard(l10n))
         return
     except RequestSendingError:
-        await message.answer(l10n("token_network_error"))
+        await _flow_edit(fixer, chat, l10n("token_network_error"), cancel_keyboard(l10n))
         return
     username = getattr(probe, "username", None) or "?"
     fixer.settings.playerok.cookies = cookies
@@ -85,6 +115,7 @@ async def on_token_message(message: Message, fixer) -> None:
         save_main_settings(fixer.settings)
     except Exception:
         logger.exception("Не удалось сохранить main.toml — токен применён только до перезапуска")
-    fixer.token_input_mode.discard(message.chat.id)
-    await message.answer(l10n("notif_token_applied", username=username))
+    fixer.token_input_mode.discard(chat.id)
+    await _flow_edit(fixer, chat, l10n("notif_token_applied", username=username), close_keyboard(l10n))
+    fixer.token_input_msg.pop(chat.id, None)
     await fixer.restart_playerok_connection()

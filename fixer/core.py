@@ -147,6 +147,8 @@ class Fixer:
         self.token_watchdog = TokenWatchdog(self)
         #: Чаты, где активен режим ввода токена (см. tg/handlers/token_update.py)
         self.token_input_mode: set[int] = set()
+        #: Сообщение флоу ввода токена в каждом чате — все стадии меняют его на месте
+        self.token_input_msg: dict[int, object] = {}
 
         #: Выставляется `request_restart()`: после остановки main.py перезапустит процесс.
         self.restart_requested = False
