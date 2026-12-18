@@ -412,7 +412,6 @@ class Account:
             return False
         return self.refresh_session(self._auth_generation) == "refreshed"
 
-
     def request(self, method: str, url: str = _API_URL, headers: dict | None = None, payload=None,
                 files: dict | None = None, idempotent: bool = True) -> curl_requests.Response:
         """

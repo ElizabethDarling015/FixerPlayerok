@@ -152,6 +152,8 @@ class Fixer:
         self.token_input_mode: set[int] = set()
         #: Сообщение флоу ввода токена в каждом чате — все стадии меняют его на месте
         self.token_input_msg: dict[int, object] = {}
+        #: Собранные части cookies в каждом чате: большие cookies Telegram режет на сообщения
+        self.token_input_parts: dict[int, list[str]] = {}
         #: Однопоточный пул для записи обновлённых cookies в main.toml: Playerok ротирует их
         #: на каждом ответе — сохраняем в фоне, один поток гарантирует порядок записи.
         self._cookies_save_pool: ThreadPoolExecutor | None = None

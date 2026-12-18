@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 from rich.console import Console
 from rich.panel import Panel
@@ -28,16 +29,27 @@ from .toml_utils import write_toml
 console = Console()
 
 
+_COOKIE_HEADER_LINE = re.compile(r"^\s*cookie\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+
+
 def normalize_cookies(raw: str) -> str | None:
     """
     Приводит ввод пользователя к строке cookies.
 
-    Принимает и полную строку cookies (с `token=...`), и голое значение токена
-    (обычно JWT `eyJ...`) — тогда оборачивает его в `token=<значение>`.
+    Принимает полную строку cookies (`token=...; access=...; refresh=...`), значение
+    заголовка `Cookie` из DevTools (в том числе вместе с блоком заголовков — тогда
+    берётся только строка `cookie: ...`), и голое значение токена (обычно JWT `eyJ...`) —
+    оно оборачивается в `token=<значение>`.
 
     :return: Строка cookies, либо `None`, если ввод не похож ни на то, ни на другое.
     """
-    raw = raw.strip()
+    raw = (raw or "").strip().strip('"').strip()
+    if not raw:
+        return None
+    # «Копировать заголовки запроса» из DevTools: во всём блоке заголовков берём только Cookie.
+    match = _COOKIE_HEADER_LINE.search(raw)
+    if match:
+        raw = match.group(1).strip()
     if "token=" in raw:
         return raw
     if raw and "=" not in raw and ";" not in raw:
