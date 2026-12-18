@@ -17,6 +17,7 @@ import os
 import signal
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -33,11 +34,13 @@ from .settings import (
     AUTODELIVERY_CONFIG,
     AUTORESPONSE_CONFIG,
     BLACKLIST_CONFIG,
+    MAIN_CONFIG,
     MainSettings,
     load_autodelivery_config,
     load_autoresponse_config,
     load_blacklist_config,
     save_blacklist_config,
+    save_main_settings,
 )
 
 if TYPE_CHECKING:
@@ -149,6 +152,9 @@ class Fixer:
         self.token_input_mode: set[int] = set()
         #: Сообщение флоу ввода токена в каждом чате — все стадии меняют его на месте
         self.token_input_msg: dict[int, object] = {}
+        #: Однопоточный пул для записи обновлённых cookies в main.toml: Playerok ротирует их
+        #: на каждом ответе — сохраняем в фоне, один поток гарантирует порядок записи.
+        self._cookies_save_pool: ThreadPoolExecutor | None = None
 
         #: Выставляется `request_restart()`: после остановки main.py перезапустит процесс.
         self.restart_requested = False
@@ -310,6 +316,51 @@ class Fixer:
         return None
 
     # ------------------------------------------------------------------
+    # Cookies сессии Playerok (автопродление — см. playerokapi/account.py)
+    # ------------------------------------------------------------------
+
+    def _account_callbacks(self) -> dict:
+        """Колбэки сессии для `Account`: сохранение обновлённых cookies и сигнал о её конце."""
+        return {
+            "on_cookies_update": self._on_playerok_cookies_changed,
+            "on_session_ended": self._on_playerok_session_ended,
+        }
+
+    def _on_playerok_cookies_changed(self, cookies: dict) -> None:
+        """Playerok выдал новые cookies сессии (ротация на ответе / автопродление).
+
+        Обновляет `settings.playerok.cookies` и дописывает main.toml в фоновом
+        однопоточном пуле: после перезапуска бот стартует с живой сессией, а не
+        с той, что давно ротировалась. Вызывается из потока запроса — не блокируем.
+        """
+        try:
+            header = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            if header == self.settings.playerok.cookies:
+                return
+            self.settings.playerok.cookies = header
+            logger.info("Playerok выдал новые cookies сессии — сохраняю в main.toml")
+            if self._cookies_save_pool is None:
+                self._cookies_save_pool = ThreadPoolExecutor(max_workers=1,
+                                                             thread_name_prefix="fixer-cookies")
+            self._cookies_save_pool.submit(self._save_cookies_task)
+        except Exception:
+            logger.exception("Не удалось обработать обновлённые cookies Playerok")
+
+    def _save_cookies_task(self) -> None:
+        try:
+            save_main_settings(self.settings, MAIN_CONFIG)
+        except Exception:
+            logger.exception("Не удалось сохранить main.toml с обновлёнными cookies")
+
+    def _on_playerok_session_ended(self) -> None:
+        """Playerok отказал в продлении сессии (например, из аккаунта вышли в браузере).
+
+        Сами cookies ещё могут приниматься до конца своего срока — алерт «Токен просрочен»
+        придёт от сторожа, когда токен реально перестанет работать.
+        """
+        logger.warning("Playerok отказал в продлении сессии — сессия закрыта на стороне сайта")
+
+    # ------------------------------------------------------------------
     # Управление подключением к Playerok API
     # ------------------------------------------------------------------
 
@@ -334,6 +385,7 @@ class Fixer:
                     user_agent=self.settings.playerok.user_agent,
                     proxy=self._resolve_playerok_proxy_url(),
                     requests_timeout=int(self.settings.playerok.requests_timeout),
+                    **self._account_callbacks(),
                 )
 
             logger.info("Авторизуемся на Playerok (ручное подключение)…")
@@ -478,6 +530,7 @@ class Fixer:
                 user_agent=self.settings.playerok.user_agent,
                 proxy=self._resolve_playerok_proxy_url(),
                 requests_timeout=int(self.settings.playerok.requests_timeout),
+                **self._account_callbacks(),
             )
             logger.info("Авторизуемся на Playerok…")
             try:

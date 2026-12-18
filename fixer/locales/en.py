@@ -1153,10 +1153,11 @@ STRINGS = {
     "plink_retry_started": "🔄 Retrying now…",
     "plink_already_connected": "✅ Playerok is already connected",
     # Token watchdog (token_watchdog.py) and new token input (tg/handlers/token_update.py)
-    "notif_token_dead": "🔑 <b>Playerok token expired</b>\n\nThe bot is blind since {since}: deals are not visible, «New deal» and ⚡/👎 reactions are not working.\n\nTap «Update token» and send a fresh one as the next message.",
+    "notif_token_dead": "🔑 <b>Playerok token expired</b>\n\nAutomatic refresh via the refresh-cookie did not help. The bot is blind since {since}: deals are not visible, «New deal» and ⚡/👎 reactions are not working.\n\nTap «Update token» and paste the whole cookie line from your browser (token=…; access=…; refresh=…) — with refresh the bot extends the session on its own.",
     "notif_token_restored": "✅ <b>Token is alive — the bot sees Playerok again</b>\n\nDowntime: {downtime}.",
+    "notif_token_refreshed": "🔑 <b>Token refreshed automatically</b>\n\nThe session was renewed via the refresh-cookie — the bot kept working without downtime. No action needed.",
     "token_btn_update": "🔑 Update token",
-    "token_input_prompt": "🔑 Send cookies (token=…) or the raw token (eyJ…) as the next message.\n\nI will try to delete your message right away. An invalid token will not be applied — I will reply with the error and keep waiting. Tap the button below to cancel.",
+    "token_input_prompt": "🔑 Send the WHOLE cookie line from your browser as the next message: token=…; access=…; refresh=… (DevTools → Application → Cookies → playerok.com, or Copy → Copy cookies). A bare token (eyJ…) works too, but without refresh the bot cannot extend the session on its own.\n\nI will try to delete your message right away. An invalid token will not be applied — I will reply with the error and keep waiting. Tap the button below to cancel.",
     "token_btn_cancel": "❌ Cancel input",
     "token_input_cancelled": "Token input cancelled.",
     "token_not_a_token": "this does not look like cookies with token= or a token (eyJ…)",
@@ -1173,6 +1174,7 @@ STRINGS = {
     "test_playerok_unavailable": "⚠️ Playerok unavailable",
     "test_playerok_lost": "⚠️ Connection lost",
     "test_token_dead": "🔑 Token expired",
+    "test_token_refreshed": "🔑 Token refreshed automatically",
     "test_token_restored": "✅ Token is alive",
     "test_playerok_then": "<i>↓ Once connected, the message turns into:</i>",
 }

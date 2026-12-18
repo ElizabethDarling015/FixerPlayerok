@@ -2,10 +2,12 @@
 
 Раз в минуту делает лёгкий запрос `viewer` (`Account.get()` — так же авторизуется сам сайт):
 
-* сервер отвечает «не авторизован» (токен просрочен/невалиден) → админам уходит
-  «🔑 Токен просрочен, бот слеп с HH:MM» с кнопками «🔑 Обновить токен» и «❌ Закрыть»;
-  пока токен мёртв, напоминание повторяется раз в `REMIND_EVERY`. После оживления —
-  однократное «✅ Токен жив, простой длился N мин»;
+* сервер отвечает «не авторизован» (токен просрочен/невалиден) → сначала пробуем продлить
+  сессию по refresh-cookie (`Account.refresh_session()` — то же, что делает сайт в браузере):
+  получилось — «🔑 Токен продлён автоматически», бот даже не ослеп; нет — админам уходит
+  «🔑 Токен просрочен, бот слеп с HH:MM» с кнопкой «🔑 Обновить токен»; пока токен мёртв,
+  напоминание повторяется раз в `REMIND_EVERY`. После оживления — однократное
+  «✅ Токен жив, простой длился N мин»;
 * сетевые ошибки — не про токен: молча ждём следующей проверки (обрывами связи занимается
   playerok_link.py, там же — «⚠️ Playerok недоступен»).
 
@@ -80,13 +82,44 @@ class TokenWatchdog:
         try:
             await asyncio.to_thread(account.get)
         except UnauthorizedError as exc:
-            await self._on_dead(now, exc)
+            await self._on_unauthorized(account, now, exc)
             return
         except Exception:
             # Сеть/сервер — о токене ничего не говорит: состояние не сбрасываем и не усугубляем.
             return
         await self._on_alive(now)
         await self._check_persisted_fallback(account, now)
+
+    async def _on_unauthorized(self, account, now: float, exc: UnauthorizedError) -> None:
+        """Токен отвергнут: сначала пробуем продлить сессию по refresh-cookie.
+
+        Продлилось и `viewer` ожил — тихое «🔑 Токен продлён автоматически» (или «✅ …»,
+        если алерт уже уходил). Нет — обычный алерт «Токен просрочен».
+        """
+        status = "not-applicable"
+        try:
+            status = await asyncio.to_thread(account.refresh_session)
+        except Exception:
+            logger.exception("Автопродление сессии Playerok упало")
+        if status == "refreshed":
+            try:
+                await asyncio.to_thread(account.get)  # перепроверяем: refresh принял сайт?
+            except Exception:
+                status = "failed"  # продлили, но токен всё ещё не принимают — алерт
+        if status != "refreshed":
+            logger.warning("Автопродление не помогло ({}): показываю алерт о токене", status)
+            await self._on_dead(now, exc)
+            return
+        if self.dead_since is None:
+            logger.success("Токен Playerok продлён автоматически — бот не ослеп")
+            notifier = self.fixer.notifier
+            if notifier is None:
+                return
+            with contextlib.suppress(Exception):
+                await notifier.notify_token_refreshed()
+            return
+        # Алерт уже уходил — обычное «✅ Токен жив».
+        await self._on_alive(now)
 
     async def _on_dead(self, now: float, exc: UnauthorizedError) -> None:
         first = self.dead_since is None

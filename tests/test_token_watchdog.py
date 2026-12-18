@@ -18,6 +18,7 @@ class RecordingNotifier:
     def __init__(self):
         self.dead = []
         self.restored = []
+        self.refreshed = []
         self.warnings = []
 
     async def notify_token_dead(self, since):
@@ -26,18 +27,80 @@ class RecordingNotifier:
     async def notify_token_restored(self, downtime):
         self.restored.append(downtime)
 
+    async def notify_token_refreshed(self):
+        self.refreshed.append(True)
+
     async def notify_warning(self, text):
         self.warnings.append(text)
 
 
 class DeadAccount:
-    """Аккаунт, у которого токен просрочен."""
+    """Аккаунт, у которого токен просрочен (продлевать нечего — старая схема)."""
 
     def __init__(self):
         self.username = "seller"
 
     def get(self):
         raise UnauthorizedError(cause="token просрочен")
+
+    def refresh_session(self):
+        return "not-applicable"
+
+
+class RefreshableDeadAccount:
+    """Токен умер, но продление по refresh-cookie спасает: get() оживает после refresh_session."""
+
+    def __init__(self):
+        self.username = "seller"
+        self.refresh_calls = 0
+        self._dead = True
+        self.last_persisted_fallback = None
+
+    def refresh_session(self):
+        self.refresh_calls += 1
+        self._dead = False
+        return "refreshed"
+
+    def get(self):
+        if self._dead:
+            raise UnauthorizedError(cause="token просрочен")
+        return self
+
+
+class UnrefreshableDeadAccount(DeadAccount):
+    """Продление не помогло — Playerok отказал (сессия закрыта)."""
+
+    def refresh_session(self):
+        return "session-ended"
+
+
+class OldSchemeDeadAccount(DeadAccount):
+    """Вход по старой схеме — продлевать нечего."""
+
+    def refresh_session(self):
+        return "not-applicable"
+
+
+class LateRefreshAccount:
+    """Первое продление неудачно (алерт ушёл), второе — спасает сессию."""
+
+    def __init__(self):
+        self.username = "seller"
+        self.phase = 0
+        self._dead = True
+        self.last_persisted_fallback = None
+
+    def refresh_session(self):
+        self.phase += 1
+        if self.phase == 1:
+            return "session-ended"
+        self._dead = False
+        return "refreshed"
+
+    def get(self):
+        if self._dead:
+            raise UnauthorizedError(cause="token просрочен")
+        return self
 
 
 class AliveAccount:
@@ -61,11 +124,25 @@ def env(monkeypatch):
     return fixer, notifier, watchdog
 
 
-def test_dead_token_alerts_once_then_reminds(env):
+def test_network_error_is_not_a_token_problem(env):
     fixer, notifier, watchdog = env
-    fixer.account = DeadAccount()
+
+    class NetAccount:
+        def get(self):
+            raise RequestSendingError("http://x", "timeout")
+
+    fixer.account = NetAccount()
+    asyncio.run(watchdog.check(now=1000.0))
+    assert notifier.dead == [] and watchdog.dead_since is None
+
+
+def test_unrefreshable_dead_token_alerts_once_then_reminds(env):
+    """Продление не помогло — обычный алерт с напоминаниями по расписанию."""
+    fixer, notifier, watchdog = env
+    fixer.account = OldSchemeDeadAccount()  # старая схема: продлевать нечем
     asyncio.run(watchdog.check(now=1000.0))
     assert len(notifier.dead) == 1
+    assert notifier.refreshed == []
     assert watchdog.dead_since == 1000.0
 
     # Слишком рано — напоминания нет.
@@ -77,16 +154,37 @@ def test_dead_token_alerts_once_then_reminds(env):
     assert len(notifier.dead) == 2
 
 
-def test_network_error_is_not_a_token_problem(env):
+def test_dead_token_is_refreshed_automatically(env):
+    """Refresh-cookie спасает: бот даже не ослеп — тихое «🔑 продлён», без алерта."""
     fixer, notifier, watchdog = env
-
-    class NetAccount:
-        def get(self):
-            raise RequestSendingError("http://x", "timeout")
-
-    fixer.account = NetAccount()
+    account = RefreshableDeadAccount()
+    fixer.account = account
     asyncio.run(watchdog.check(now=1000.0))
-    assert notifier.dead == [] and watchdog.dead_since is None
+    assert account.refresh_calls == 1
+    assert notifier.dead == []
+    assert notifier.refreshed == [True]
+    assert watchdog.dead_since is None
+
+
+def test_session_ended_alerts(env):
+    fixer, notifier, watchdog = env
+    fixer.account = UnrefreshableDeadAccount()
+    asyncio.run(watchdog.check(now=1000.0))
+    assert len(notifier.dead) == 1
+    assert notifier.refreshed == []
+
+
+def test_late_refresh_reports_restored(env):
+    """Первое продление неудачно (алерт ушёл), второе спасает — «✅ Токен жив»."""
+    fixer, notifier, watchdog = env
+    account = LateRefreshAccount()
+    fixer.account = account
+    asyncio.run(watchdog.check(now=1000.0))
+    assert len(notifier.dead) == 1 and notifier.refreshed == []
+    asyncio.run(watchdog.check(now=1000.0 + 60))
+    assert notifier.restored == ["1 мин"]
+    assert notifier.refreshed == []  # алерт уже был — вместо «продлён» идёт «✅ жив»
+    assert watchdog.dead_since is None
 
 
 def test_recovery_reports_downtime(env):

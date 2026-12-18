@@ -1150,10 +1150,11 @@ STRINGS = {
     "plink_retry_started": "🔄 Пробую подключиться заново…",
     "plink_already_connected": "✅ Playerok уже подключён",
     # Сторож токена (token_watchdog.py) и ввод нового токена (tg/handlers/token_update.py)
-    "notif_token_dead": "🔑 <b>Токен Playerok просрочен</b>\n\nБот слеп с {since}: сделки не видны, «Новая сделка» и реакции ⚡/👎 не работают.\n\nНажмите «Обновить токен» и пришлите свежий следующим сообщением.",
+    "notif_token_dead": "🔑 <b>Токен Playerok просрочен</b>\n\nАвтопродление по refresh-cookie не помогло. Бот слеп с {since}: сделки не видны, «Новая сделка» и реакции ⚡/👎 не работают.\n\nНажмите «Обновить токен» и пришлите всю строку cookies из браузера (token=…; access=…; refresh=…) — с refresh бот дальше продлевает сессию сам.",
     "notif_token_restored": "✅ <b>Токен жив — бот снова видит Playerok</b>\n\nПростой: {downtime}.",
+    "notif_token_refreshed": "🔑 <b>Токен продлён автоматически</b>\n\nСессия обновлена по refresh-cookie — бот продолжил работу без простоя. Ничего делать не нужно.",
     "token_btn_update": "🔑 Обновить токен",
-    "token_input_prompt": "🔑 Пришлите следующим сообщением cookies (token=…) или сам токен (eyJ…).\n\nСообщение попробую удалить сразу. Неверный токен не применю — пришлю ошибку и продолжу ждать. Отменить — кнопкой ниже.",
+    "token_input_prompt": "🔑 Пришлите следующим сообщением ВСЮ строку cookies из браузера: token=…; access=…; refresh=… (DevTools → Application → Cookies → playerok.com, или Copy → Copy cookies). Годится и голый токен (eyJ…), но без refresh бот не сможет продлевать сессию сам.\n\nСообщение попробую удалить сразу. Неверный токен не применю — пришлю ошибку и продолжу ждать. Отменить — кнопкой ниже.",
     "token_btn_cancel": "❌ Отменить ввод",
     "token_input_cancelled": "Ввод токена отменён.",
     "token_not_a_token": "это не похоже на cookies с token= и не на токен (eyJ…)",
@@ -1170,6 +1171,7 @@ STRINGS = {
     "test_playerok_unavailable": "⚠️ Playerok недоступен",
     "test_playerok_lost": "⚠️ Потеря связи",
     "test_token_dead": "🔑 Токен просрочен",
+    "test_token_refreshed": "🔑 Токен продлён автоматически",
     "test_token_restored": "✅ Токен жив",
     "test_playerok_then": "<i>↓ Когда связь появится, сообщение станет таким:</i>",
 }

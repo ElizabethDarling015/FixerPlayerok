@@ -120,6 +120,7 @@ TEST_PAGES: list[list[tuple[str, str]]] = [
         ("test_playerok_unavailable", "test:playerok_unavailable"),
         ("test_playerok_lost", "test:playerok_lost"),
         ("test_token_dead", "test:token_dead"),
+        ("test_token_refreshed", "test:token_refreshed"),
         ("test_token_restored", "test:token_restored"),
     ],
 ]
@@ -873,3 +874,10 @@ async def cb_test_token_restored(query: CallbackQuery, fixer) -> None:
     l10n = fixer.l10n
     await _show_sample(query, fixer, "test:token_restored",
                        l10n("notif_token_restored", downtime="2 ч 15 мин"))
+
+
+@router.callback_query(F.data == "test:token_refreshed")
+async def cb_test_token_refreshed(query: CallbackQuery, fixer) -> None:
+    """Образец: сессия продлена по refresh-cookie, бот не ослеп."""
+    l10n = fixer.l10n
+    await _show_sample(query, fixer, "test:token_refreshed", l10n("notif_token_refreshed"))

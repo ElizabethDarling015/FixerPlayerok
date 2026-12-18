@@ -1665,6 +1665,11 @@ class Notifier:
         await self._send_all(l10n("notif_token_restored", downtime=downtime),
                              reply_markup=close_keyboard(l10n))
 
+    async def notify_token_refreshed(self) -> None:
+        """«🔑 Токен продлён автоматически» — сессия продлена до того, как бот ослеп."""
+        l10n = self.fixer.l10n
+        await self._send_all(l10n("notif_token_refreshed"), reply_markup=close_keyboard(l10n))
+
     async def notify_warning(self, text: str) -> list[tuple[int, int]]:
         """Разовое системное предупреждение (аномалия витрины, дубли бота, хеши API)."""
         return await self._send_all(text, reply_markup=close_keyboard(l10n))
